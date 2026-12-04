@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 // ChatService.cs
 
 using System.Net.Http.Headers;
@@ -13,8 +14,9 @@ using Raven.Client.Documents;
 
 namespace Cloudland.APM.Microservices.LocalChatGPT.Services;
 
-public class ChatService(RavenDbContext dbContext) : IChatService
+public class ChatService(RavenDbContext dbContext, IConfiguration configuration) : IChatService
 {
+    private readonly string _remoteApiBaseUrl = (configuration["ChatGPT:RemoteApiBaseUrl"] ?? string.Empty).TrimEnd('/');
     // ایجاد یا بازیابی صفحه چت
     public async Task<ChatPage?> GetOrCreateChatPageAsync(string userId, string? chatPageId = null)
     {
@@ -84,7 +86,7 @@ public class ChatService(RavenDbContext dbContext) : IChatService
         try
         {
             using var httpClient = new HttpClient();
-            const string baseUrl = "https://api-remote-chatgpt-v1.ailand.ai/api/OpenAi/chat";
+            var baseUrl = $"{_remoteApiBaseUrl}/api/OpenAi/chat";
             var requestUrl = string.IsNullOrWhiteSpace(model)
                 ? baseUrl
                 : $"{baseUrl}/{model}";
@@ -162,7 +164,7 @@ public class ChatService(RavenDbContext dbContext) : IChatService
         userProfile.TokenBalance -= inputTokens;
         await session.SaveChangesAsync(cancellationToken);
 
-        const string baseUrl = "https://api-remote-chatgpt-v1.ailand.ai/api/OpenAi/chat";
+        var baseUrl = $"{_remoteApiBaseUrl}/api/OpenAi/chat";
         // const string baseUrl = "http://localhost:50002/api/OpenAi/chat";
         var requestUrl = string.IsNullOrWhiteSpace(model)
             ? $"{baseUrl}/stream"
@@ -290,7 +292,7 @@ public class ChatService(RavenDbContext dbContext) : IChatService
         try
         {
             using var httpClient = new HttpClient();
-            const string customUrl = "https://api-remote-chatgpt-v1.ailand.ai/api/OpenAi/chat/custom";
+            var customUrl = $"{_remoteApiBaseUrl}/api/OpenAi/chat/custom";
             if (!string.IsNullOrEmpty(jwtToken))
                 httpClient.DefaultRequestHeaders.Authorization =
                     new AuthenticationHeaderValue("Bearer", jwtToken.Replace("Bearer ", string.Empty));
@@ -413,7 +415,7 @@ public class ChatService(RavenDbContext dbContext) : IChatService
             httpClient.DefaultRequestHeaders.Authorization =
                 new AuthenticationHeaderValue("Bearer", jwtToken.Replace("Bearer ", string.Empty));
 
-        const string streamUrl = "https://api-remote-chatgpt-v1.ailand.ai/api/OpenAi/chat/custom/stream";
+        var streamUrl = $"{_remoteApiBaseUrl}/api/OpenAi/chat/custom/stream";
 
         using var formStream = new MultipartFormDataContent();
         formStream.Add(new StringContent(model ?? ""), "Model");
@@ -642,7 +644,7 @@ public class ChatService(RavenDbContext dbContext) : IChatService
             httpClient.DefaultRequestHeaders.Authorization =
                 new AuthenticationHeaderValue("Bearer", jwtToken.Replace("Bearer ", string.Empty));
 
-        var response = await httpClient.GetAsync("https://api-remote-chatgpt-v1.ailand.ai/api/OpenAi/chat/models");
+        var response = await httpClient.GetAsync($"{_remoteApiBaseUrl}/api/OpenAi/chat/models");
         response.EnsureSuccessStatusCode();
         var json = await response.Content.ReadAsStringAsync();
         return JsonConvert.DeserializeObject<IEnumerable<string>>(json) ?? [];
@@ -658,7 +660,7 @@ public class ChatService(RavenDbContext dbContext) : IChatService
             return [];
         }
 
-        const string uploadUrl = "https://api-remote-chatgpt-v1.ailand.ai/api/OpenAi/chat/files/upload";
+        var uploadUrl = $"{_remoteApiBaseUrl}/api/OpenAi/chat/files/upload";
 
         using var httpClient = new HttpClient();
 
@@ -732,7 +734,7 @@ public class ChatService(RavenDbContext dbContext) : IChatService
             httpClient.DefaultRequestHeaders.Authorization =
                 new AuthenticationHeaderValue("Bearer", jwtToken.Replace("Bearer ", string.Empty));
 
-        var requestUrl = $"https://api-remote-chatgpt-v1.ailand.ai/api/OpenAi/chat/stream/files/{model}";
+        var requestUrl = $"{_remoteApiBaseUrl}/api/OpenAi/chat/stream/files/{model}";
 
         // ۵. ساخت بدنه درخواست شامل تاریخچه کامل و شناسه‌های فایل
         var remoteRequest = new

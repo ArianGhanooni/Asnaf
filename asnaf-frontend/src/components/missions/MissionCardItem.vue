@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import { computed } from 'vue';
 import type { Mission } from 'src/types/asnaf';
 import { fa } from 'src/utils/fa';
+import { useUnitsStore } from 'src/stores/units';
 import {
   MapPin,
   Clock,
@@ -15,24 +17,69 @@ import {
   Navigation,
   ShieldCheck,
   RotateCcw,
+  Calendar,
+  Phone,
+  FileX2,
+  Trash2,
+  History,
 } from 'lucide-vue-next';
 
 import { useQuasar } from 'quasar';
-import { getMissionLatLng, navigateToLocation } from 'src/utils/ahvazGis';
+import { getMissionLatLng, navigateToLocation } from 'src/utils/ahvazNeighborhoods';
 
 interface Props {
   readonly mission: Mission;
+  readonly canMarkError?: boolean;
+  readonly canDelete?: boolean;
 }
 
-const props = defineProps<Props>();
+const props = withDefaults(defineProps<Props>(), {
+  canMarkError: false,
+  canDelete: false,
+});
 const $q = useQuasar();
+const unitsStore = useUnitsStore();
 
 const emit = defineEmits<{
   (e: 'toggle-status', id: number): void;
   (e: 'open-detail', mission: Mission): void;
   (e: 'open-sheet', mission: Mission): void;
   (e: 'view-on-map', mission: Mission): void;
+  (e: 'navigate', mission: Mission): void;
+  (e: 'mark-error', mission: Mission): void;
+  (e: 'delete', mission: Mission): void;
 }>();
+
+const operatorBirthDate = computed(() => {
+  if (props.mission.operatorBirthDate) return props.mission.operatorBirthDate;
+  if (props.mission.shopId) {
+    const u = unitsStore.units.find(
+      (unit) => unit.backendId === props.mission.shopId || String(unit.id) === String(props.mission.shopId),
+    );
+    if (u?.birthDate) return u.birthDate;
+  }
+  return '';
+});
+
+function getMissionStageText(m: Mission): string {
+  if (m.stage === 'warning_1') return 'اخطار اول (۷۲ ساعته)';
+  if (m.stage === 'warning_2') return 'اخطار دوم';
+  if (m.stage === 'seal_ordered') return 'دستور پلمپ';
+  if (m.stage === 'sealed') return 'پلمپ شده';
+  if (m.stage === 'dismissed') return 'رفع تخلف / مختومه';
+  if (m.stage === 'unsealed') return 'فک پلمپ شده';
+  if (m.status === 'done') return 'تکمیل‌شده';
+  if (m.status === 'pending_approval') return 'در انتظار تأیید';
+  return 'سرکشی میدانی';
+}
+
+function getMissionStagePillClass(m: Mission): string {
+  if (m.stage === 'sealed' || m.stage === 'seal_ordered') return 'is-seal';
+  if (m.stage === 'warning_1' || m.stage === 'warning_2') return 'is-warning';
+  if (m.stage === 'dismissed' || m.stage === 'unsealed' || m.status === 'done') return 'is-done';
+  if (m.status === 'pending_approval') return 'is-pending';
+  return 'is-active';
+}
 
 function handleNavigate(): void {
   const [destLat, destLng] = getMissionLatLng(props.mission);
@@ -52,18 +99,15 @@ function handleNavigate(): void {
     class="mission-mobile-card shadow-card"
     :data-testid="`mission-card-${mission.id}`"
   >
-    <!-- ۱. هدر کارت: کد مأموریت، کد سیمبا و وضعیت -->
+    <!-- ۱. هدر کارت: کد مأموریت و وضعیت -->
     <div class="card-header-row">
       <div class="id-and-badges">
         <span class="mission-id-tag">
           کد {{ fa(mission.id) }}
         </span>
 
-        <span v-if="mission.simbaCode" class="simba-code-tag">
-          سیمبا: {{ mission.simbaCode }}
-        </span>
-        <span v-else class="routine-badge">
-          سرکشی نوبتی (-)
+        <span class="routine-badge">
+          {{ mission.type || 'سرکشی میدانی' }}
         </span>
 
         <span
@@ -74,29 +118,11 @@ function handleNavigate(): void {
         </span>
       </div>
 
-      <!-- ۳ وضعیت: فعال / در انتظار تأیید اتحادیه / تکمیل‌شده -->
-      <span
-        :class="[
-          'status-badge-pill',
-          mission.status === 'done'
-            ? 'is-done'
-            : mission.status === 'pending_approval'
-              ? 'is-pending'
-              : 'is-active',
-        ]"
-      >
-        <CheckCircle2 v-if="mission.status === 'done'" class="icon-xxs" />
-        <FileCheck v-else-if="mission.status === 'pending_approval'" class="icon-xxs" />
+      <!-- وضعیت فرآیند -->
+      <span :class="['status-badge-pill', getMissionStagePillClass(mission)]">
+        <CheckCircle2 v-if="mission.stage === 'dismissed' || mission.status === 'done'" class="icon-xxs" />
         <Clock v-else class="icon-xxs" />
-        <span>
-          {{
-            mission.status === 'done'
-              ? 'تکمیل‌شده'
-              : mission.status === 'pending_approval'
-                ? 'در انتظار تأیید اتحادیه'
-                : 'در حال انجام'
-          }}
-        </span>
+        <span>{{ getMissionStageText(mission) }}</span>
       </span>
     </div>
 
@@ -119,8 +145,17 @@ function handleNavigate(): void {
       <div class="target-info">
         <span class="target-name">{{ mission.targetUnit || 'واحدهای صنفی محدوده' }}</span>
         <span v-if="mission.operatorName" class="operator-name">
-          (متصدی: {{ mission.operatorName }})
+          (متصدی: {{ mission.operatorName }}<span v-if="mission.operatorNationalCode"> - کد ملی: {{ fa(mission.operatorNationalCode) }}</span>)
         </span>
+      </div>
+    </div>
+
+    <!-- ۳-۱. شماره تماس -->
+    <div v-if="mission.operatorPhoneNumber || mission.operatorPhone" class="card-operator-extra-row">
+      <div class="operator-extra-item">
+        <Phone class="icon-xxs text-primary flex-shrink-0" />
+        <span class="extra-label">تماس:</span>
+        <span class="extra-val" dir="ltr">{{ fa(mission.operatorPhoneNumber || mission.operatorPhone || '') }}</span>
       </div>
     </div>
 
@@ -134,6 +169,7 @@ function handleNavigate(): void {
       <div class="time-item" dir="ltr">
         <Clock class="icon-xxs text-muted" />
         <span>{{ fa(mission.time) }}</span>
+        <span v-if="mission.date" class="date-chip">{{ fa(mission.date) }}</span>
       </div>
     </div>
 
@@ -164,8 +200,19 @@ function handleNavigate(): void {
     <div class="card-actions-row">
       <button
         type="button"
+        class="quick-timeline-btn"
+        @click="emit('open-detail', mission)"
+        :data-testid="`timeline-mission-${mission.id}`"
+        title="مشاهده چرخه کاری و تایم‌لاین مأموریت"
+      >
+        <History class="icon-xs" />
+        <span>چرخه کاری ({{ fa(Math.max(mission.traceCount ?? 0, mission.traces?.length ?? 0)) }})</span>
+      </button>
+
+      <button
+        type="button"
         class="quick-nav-btn"
-        @click="handleNavigate"
+        @click="emit('navigate', mission)"
         :data-testid="`nav-mission-${mission.id}`"
         title="مسیریابی از لوکیشن فعلی تا واحد هدف در اپ نقشه"
       >
@@ -185,25 +232,27 @@ function handleNavigate(): void {
       </button>
 
       <button
+        v-if="canMarkError"
         type="button"
-        class="quick-sheet-btn"
-        @click="emit('open-sheet', mission)"
-        :data-testid="`open-sheet-mission-${mission.id}`"
-        title="مشاهده و چاپ صورتجلسه رسمی A4"
+        class="quick-error-btn"
+        @click="emit('mark-error', mission)"
+        :data-testid="`mark-error-btn-${mission.id}`"
+        title="اعلام خطای انسانی / ابطال ماموریت"
       >
-        <FileCheck class="icon-xs" />
-        <span>گزارش A4</span>
+        <FileX2 class="icon-xs" />
+        <span>خطا</span>
       </button>
 
       <button
+        v-if="canDelete"
         type="button"
-        class="quick-detail-btn"
-        @click="emit('open-detail', mission)"
-        :data-testid="`open-detail-btn-${mission.id}`"
-        title="مشاهده شناسنامه کامل و سوابق"
+        class="quick-error-btn"
+        @click="emit('delete', mission)"
+        :data-testid="`delete-mission-btn-${mission.id}`"
+        title="حذف کامل ردیف ماموریت"
       >
-        <Eye class="icon-xs" />
-        <span>شناسنامه</span>
+        <Trash2 class="icon-xs" />
+        <span>حذف</span>
       </button>
     </div>
   </article>
@@ -247,7 +296,8 @@ function handleNavigate(): void {
 }
 
 .mission-id-tag {
-  font-family: monospace;
+  font-family: inherit;
+  font-variant-numeric: tabular-nums;
   font-size: 0.8125rem;
   font-weight: 700;
   color: var(--primary);
@@ -255,18 +305,6 @@ function handleNavigate(): void {
   border: 1px solid oklch(from var(--primary) l c h / 25%);
   padding-block: 0.15rem;
   padding-inline: 0.5rem;
-  border-radius: var(--radius-sm);
-}
-
-.simba-code-tag {
-  font-family: monospace;
-  font-size: 0.6875rem;
-  font-weight: 700;
-  color: #0284c7;
-  background-color: rgba(2, 132, 199, 0.12);
-  border: 1px solid rgba(2, 132, 199, 0.25);
-  padding-block: 0.125rem;
-  padding-inline: 0.45rem;
   border-radius: var(--radius-sm);
 }
 
@@ -310,6 +348,16 @@ function handleNavigate(): void {
   font-size: 0.6875rem;
   font-weight: 700;
 
+  &.is-seal {
+    background-color: rgba(239, 68, 68, 0.18);
+    color: #dc2626;
+  }
+
+  &.is-warning {
+    background-color: oklch(from var(--warning) l c h / 25%);
+    color: var(--warning-foreground);
+  }
+
   &.is-done {
     background-color: oklch(from var(--success) l c h / 15%);
     color: var(--success);
@@ -321,8 +369,8 @@ function handleNavigate(): void {
   }
 
   &.is-active {
-    background-color: oklch(from var(--warning) l c h / 25%);
-    color: var(--warning-foreground);
+    background-color: oklch(from var(--primary) l c h / 15%);
+    color: var(--primary);
   }
 }
 
@@ -467,8 +515,31 @@ function handleNavigate(): void {
 .card-actions-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 0.5rem;
   margin-block-top: 0.25rem;
+}
+
+.quick-timeline-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  padding-block: 0.45rem;
+  padding-inline: 0.625rem;
+  border-radius: var(--radius-md);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  background-color: rgba(124, 58, 237, 0.1);
+  color: #6d28d9;
+  border: 1px solid rgba(124, 58, 237, 0.3);
+
+  &:hover {
+    background-color: rgba(124, 58, 237, 0.18);
+    border-color: #7c3aed;
+  }
 }
 
 .quick-nav-btn {
@@ -493,9 +564,42 @@ function handleNavigate(): void {
   }
 }
 
+.card-operator-extra-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.875rem;
+  font-size: 0.75rem;
+  background-color: oklch(from var(--foreground) l c h / 3%);
+  padding: 0.35rem 0.65rem;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--border);
+}
+
+.operator-extra-item {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.extra-label {
+  color: var(--muted-foreground);
+  font-size: 0.6875rem;
+}
+
+.extra-val {
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.date-chip {
+  margin-inline-start: 0.35rem;
+  color: var(--muted-foreground);
+}
+
 .quick-map-btn,
-.quick-sheet-btn,
-.quick-detail-btn {
+.quick-detail-btn,
+.quick-error-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -508,6 +612,16 @@ function handleNavigate(): void {
   cursor: pointer;
   transition: all 0.15s ease;
   border: 1px solid var(--border);
+}
+
+.quick-error-btn {
+  background-color: rgba(239, 68, 68, 0.12);
+  color: #dc2626;
+  border-color: rgba(239, 68, 68, 0.25);
+
+  &:hover {
+    background-color: rgba(239, 68, 68, 0.22);
+  }
 }
 
 .quick-map-btn {

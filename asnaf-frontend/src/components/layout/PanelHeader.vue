@@ -2,68 +2,79 @@
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useSessionStore } from 'src/stores/session';
-import emblem from 'src/assets/emblem.png';
+import { roleLabels } from 'src/types/auth';
 import {
-  Menu,
-  Bell,
+  inspectorLocationState,
+  optionalInspectorLocationSync,
+} from 'src/services/optionalInspectorLocationSync';
+import logoLight from 'src/assets/logo-light.png';
+import logoDark from 'src/assets/logo-dark.png';
+import {
   Sun,
   Moon,
-  Settings,
   ArrowRight,
   LogOut,
   User,
+  MapPin,
+  MapPinOff,
 } from 'lucide-vue-next';
 
 defineProps<{
   title?: string;
 }>();
 
-const emit = defineEmits<{
-  (e: 'toggle-menu'): void;
-}>();
-
 const route = useRoute();
 const router = useRouter();
 const sessionStore = useSessionStore();
 
-const isInspector = computed(() => sessionStore.session?.role === 'inspector');
-const canGoBack = computed(() => isInspector.value && route.path !== '/dashboard');
+const canGoBack = computed(() => route.path !== '/dashboard');
+const brandLogo = computed(() => (sessionStore.theme === 'dark' ? logoDark : logoLight));
 const userDisplayName = computed(() => {
-  if (isInspector.value) {
-    return 'آرین قانونی';
-  }
-  return sessionStore.session?.name ?? '';
+  return sessionStore.session?.name || sessionStore.session?.username || '';
 });
 
 const userRoleTitle = computed(() => {
   const role = sessionStore.session?.role;
-  if (role === 'inspector' || role === 'union') {
-    return 'بازرس اتحادیه';
+  if (role && roleLabels[role]) {
+    return roleLabels[role];
   }
-  if (role === 'general') {
-    return 'اتاق اصناف اهواز';
+  const title = sessionStore.session?.roleTitle;
+  if (title && title.trim() !== userDisplayName.value.trim()) {
+    return title;
   }
-  if (role === 'admin') {
-    return 'مدیر ارشد سامانه';
-  }
-  return 'بازرس اتحادیه';
+  return '';
 });
 
-const userPersonnelCode = computed(() => {
-  const role = sessionStore.session?.role;
-  if (role === 'inspector') return '۴۰۱۲';
-  if (role === 'union') return 'صنف-۹۲۸';
-  if (role === 'general') return 'اتاق-۱۰۱';
-  return 'ADM-001';
-});
-
-// Dropdown state for inspector user info popover (always opens to the left)
+// Dropdown state for inspector user info popover (opens on hover, navigates on click)
 const isMenuOpen = ref(false);
 const userPillContainerRef = ref<HTMLElement | null>(null);
+let hoverTimer: ReturnType<typeof setTimeout> | null = null;
 
-function toggleUserMenu(e: Event): void {
-  e.stopPropagation();
-  isMenuOpen.value = !isMenuOpen.value;
+function handleMouseEnter(): void {
+  if (hoverTimer) {
+    clearTimeout(hoverTimer);
+    hoverTimer = null;
+  }
+  isMenuOpen.value = true;
+}
+
+function handleMouseLeave(): void {
+  if (hoverTimer) {
+    clearTimeout(hoverTimer);
+  }
+  hoverTimer = setTimeout(() => {
+    isMenuOpen.value = false;
+    hoverTimer = null;
+  }, 150);
+}
+
+function navigateToProfile(): void {
+  if (hoverTimer) {
+    clearTimeout(hoverTimer);
+    hoverTimer = null;
+  }
+  isMenuOpen.value = false;
+  void router.push('/profile');
 }
 
 function handleClickOutside(e: MouseEvent): void {
@@ -88,6 +99,10 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  if (hoverTimer) {
+    clearTimeout(hoverTimer);
+    hoverTimer = null;
+  }
   window.removeEventListener('click', handleClickOutside);
   window.removeEventListener('keydown', handleKeydown);
 });
@@ -95,42 +110,89 @@ onUnmounted(() => {
 function handleBack(): void {
   const currentPath = route.path;
 
-  // ۱. در صورتی که داخل زیرپنل، جزئیات واحد یا ویرایش در همان مرحله هستیم (?unit=... یا هر query)
-  if (Object.keys(route.query).length > 0) {
-    void router.push({ path: currentPath, query: {} });
+  // ۱. در صورتی که داخل زیرپنل جزئیات واحد در همان مرحله هستیم (?unit=...)
+  if (route.query.unit) {
+    const nextQuery = { ...route.query };
+    delete nextQuery.unit;
+    void router.push({ path: currentPath, query: nextQuery });
     return;
   }
 
-  // ۲. بازگشت سلسله‌مراتبی از ۴ مرحله اخطار، اخطار اماکن، اقدام به پلمپ، ثبت سرکشی جدید به هاب ماموریت‌های بازرسی
+  // ۲. بازگشت از پرونده‌های منع پیگیری (۱ یا ۲ ماهه) به هاب کارت‌های منع پیگیری
+  if (currentPath === '/missions/inspections/dismissed/cases') {
+    void router.push('/missions/inspections/dismissed');
+    return;
+  }
+
+  // ۳. بازگشت از زیرصفحات مراحل بازرسی به هاب بازرسی (/missions/inspections)
   if (
-    currentPath.startsWith('/missions/inspections/warnings') ||
-    currentPath.startsWith('/missions/inspections/amaken') ||
-    currentPath.startsWith('/missions/inspections/seal') ||
-    currentPath.startsWith('/missions/inspections/new')
+    currentPath.startsWith('/missions/inspections/') &&
+    currentPath !== '/missions/inspections'
   ) {
     void router.push('/missions/inspections');
     return;
   }
 
-  // ۳. بازگشت از هاب ماموریت‌های بازرسی یا سایر صفحات زیرمجموعه مأموریت‌ها به داشبورد
-  if (currentPath.startsWith('/missions')) {
-    void router.push('/dashboard');
+  // ۴. بازگشت از زیرصفحات تخصیص به هاب تخصیص (/missions/assignments)
+  if (
+    currentPath.startsWith('/missions/assignments/') &&
+    currentPath !== '/missions/assignments'
+  ) {
+    void router.push('/missions/assignments');
     return;
   }
 
-  // ۴. بازگشت پیش‌فرض برای صفحات دیگر نظیر تنظیمات به داشبورد
+  // ۵. بازگشت از هاب‌های ماموریت (GIS، تخصیص، بازرسی) به کارت مادر ماموریت‌ها
+  if (
+    currentPath === '/missions/gis' ||
+    currentPath === '/missions/assignments' ||
+    currentPath === '/missions/inspections'
+  ) {
+    void router.push('/missions');
+    return;
+  }
+
+  // ۶. بازگشت از کارتابل کاربران، ماتریس نقش‌ها به هاب کاربران و نقش‌ها
+  if (currentPath === '/settings/users' || currentPath === '/settings/roles') {
+    void router.push('/settings/users-roles');
+    return;
+  }
+
+  // ۷. بازگشت از زیربخش‌های تنظیمات (کاربران-نقش‌ها و ثوابت) به هاب تنظیمات (/settings)
+  if (currentPath === '/settings/users-roles' || currentPath === '/settings/constants') {
+    void router.push('/settings');
+    return;
+  }
+
+  // ۸. بازگشت پیش‌فرض از کارت‌های مادر (ماموریت‌ها، اتحادیه‌ها، تنظیمات، پروفایل) به داشبورد
   void router.push('/dashboard');
 }
 
-function handleLogout(): void {
+const isInspectorRole = computed(() => {
+  const role = sessionStore.session?.role;
+  return role === 'inspector' || role === 'roomInspector';
+});
+
+async function handleGpsStatusClick(): Promise<void> {
+  if (inspectorLocationState.status === 'active') return;
+  const res = await optionalInspectorLocationSync.requestOrRecoverPermission();
+  if (res !== 'granted') {
+    optionalInspectorLocationSync.openGuideModal();
+  }
+}
+
+async function handleLogout(): Promise<void> {
+  if (isInspectorRole.value) {
+    await optionalInspectorLocationSync.notifyOfflineAndStop();
+  }
   sessionStore.logout();
-  void router.push('/login');
+  void router.replace('/');
 }
 </script>
 
 <template>
   <header class="panel-header">
-    <!-- Back Button for Inspector in Sub-pages (Hierarchical back, not browser backspace) -->
+    <!-- Back Button for All Roles in Sub-pages (Hierarchical back) -->
     <button
       v-if="canGoBack"
       class="action-btn back-btn"
@@ -141,27 +203,16 @@ function handleLogout(): void {
     >
       <ArrowRight class="header-icon" />
     </button>
-
-    <button
-      v-if="!isInspector"
-      class="menu-btn"
-      @click="emit('toggle-menu')"
-      aria-label="منو"
-    >
-      <Menu class="header-icon" />
-    </button>
     
-    <!-- Title or Official Emblem Banner for Inspector -->
+    <!-- Official Emblem Banner for All Roles -->
     <div
-      v-if="isInspector"
       class="inspector-brand-hero"
       data-testid="header-inspector-brand"
     >
       <img
-        :src="emblem"
+        :src="brandLogo"
         alt="لوگوی اتاق اصناف"
         class="brand-logo-img"
-        :class="{ 'is-dark': sessionStore.theme === 'dark' }"
       />
       <div class="brand-title-text">
         <span class="brand-title-main">سامانه جامع نظارت اصناف</span>
@@ -170,11 +221,34 @@ function handleLogout(): void {
     </div>
 
     <div class="header-actions">
-      <!-- User Identity Tag beside Notification Bell (Interactive Dropdown opening to the left) -->
+      <!-- Live GPS Status Pill for Inspectors -->
+      <button
+        v-if="isInspectorRole && inspectorLocationState.status !== 'idle'"
+        type="button"
+        class="header-gps-pill"
+        :class="inspectorLocationState.status === 'active' ? 'is-gps-active' : 'is-gps-blocked'"
+        data-testid="header-inspector-gps-pill"
+        :title="
+          inspectorLocationState.status === 'active'
+            ? 'موقعیت‌یاب (GPS) فعال است'
+            : 'کلیک جهت فعال‌سازی یا رفع مسدودیت موقعیت مکانی (GPS)'
+        "
+        @click="handleGpsStatusClick"
+      >
+        <MapPin v-if="inspectorLocationState.status === 'active'" class="gps-pill-icon" />
+        <MapPinOff v-else class="gps-pill-icon" />
+        <span class="gps-pill-text">
+          {{ inspectorLocationState.status === 'active' ? 'GPS فعال' : 'فعال‌سازی GPS' }}
+        </span>
+      </button>
+
+      <!-- User Identity Tag beside Notification Bell (Interactive Dropdown on Hover, Navigate to /profile on Click) -->
       <div
         v-if="sessionStore.session"
         ref="userPillContainerRef"
         class="inspector-user-pill-container"
+        @mouseenter="handleMouseEnter"
+        @mouseleave="handleMouseLeave"
       >
         <button
           type="button"
@@ -183,7 +257,7 @@ function handleLogout(): void {
           data-testid="header-inspector-user-pill"
           aria-label="اطلاعات کاربر"
           :aria-expanded="isMenuOpen"
-          @click="toggleUserMenu"
+          @click="navigateToProfile"
         >
           <div class="user-pill-avatar">
             <User class="user-pill-icon" />
@@ -217,38 +291,22 @@ function handleLogout(): void {
               <span class="info-label">وضعیت حساب:</span>
               <span class="status-badge">
                 <span class="status-dot" />
-                آماده به خدمت
+                {{ (sessionStore.session.isActive ?? true) ? 'فعال' : 'غیرفعال' }}
               </span>
             </div>
 
             <div class="user-popover-info-row">
-              <span class="info-label">شناسه / کد پرسنلی:</span>
-              <span class="info-value">{{ userPersonnelCode }}</span>
+              <span class="info-label">نام کاربری:</span>
+              <span class="info-value font-mono" dir="ltr">{{ sessionStore.session.username || '—' }}</span>
             </div>
 
             <div class="user-popover-info-row">
               <span class="info-label">شماره همراه:</span>
-              <span class="info-value">{{ sessionStore.session.mobile || '۰۹۱۶۵۵۵۷۷۸۸' }}</span>
+              <span class="info-value font-mono" dir="ltr">{{ sessionStore.session.mobile || '—' }}</span>
             </div>
           </div>
         </transition>
       </div>
-
-      <button class="action-btn" aria-label="اعلان‌ها">
-        <Bell class="header-icon" />
-        <span class="notification-dot" />
-      </button>
-
-      <!-- Settings Icon Button (placed beside Theme Toggle) - Only for Inspector -->
-      <router-link
-        v-if="isInspector"
-        to="/settings"
-        class="action-btn"
-        aria-label="تنظیمات"
-        data-testid="header-settings-btn"
-      >
-        <Settings class="header-icon" />
-      </router-link>
 
       <button class="action-btn" @click="sessionStore.toggleTheme" aria-label="تغییر تم" title="تغییر تم">
         <Sun v-if="sessionStore.theme === 'dark'" class="header-icon" />
@@ -274,7 +332,7 @@ function handleLogout(): void {
   top: 0;
   z-index: 20;
   display: flex;
-  height: var(--header-height, 4rem);
+  height: var(--header-height, 4.5rem);
   box-sizing: border-box;
   align-items: center;
   gap: 0.75rem;
@@ -314,21 +372,19 @@ function handleLogout(): void {
 .inspector-brand-hero {
   display: flex;
   align-items: center;
-  gap: 0.625rem;
+  gap: 0.75rem;
   flex-shrink: 0;
 
   .brand-logo-img {
-    width: 2.375rem;
-    height: 2.375rem;
+    width: 3rem;
+    height: 3rem;
     object-fit: contain;
     flex-shrink: 0;
-    transition: filter 0.25s ease;
+    transition: filter 0.25s ease, transform 0.2s ease;
 
-    // در لایت مد دقیقاً رنگ اصلی حفظ شده و در دارک مد به رنگ سفید خالص تغییر می‌یابد
-    :root.dark &,
-    body.body--dark &,
-    &.is-dark {
-      filter: brightness(0) invert(1);
+    @media (min-width: 640px) {
+      width: 3.5rem;
+      height: 3.5rem;
     }
   }
 
@@ -621,13 +677,44 @@ function handleLogout(): void {
   height: 1.125rem;
 }
 
-.notification-dot {
-  position: absolute;
-  top: 0.5rem;
-  inset-inline-start: 0.5rem;
-  width: 0.5rem;
-  height: 0.5rem;
+.header-gps-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.3rem 0.65rem;
   border-radius: 9999px;
-  background-color: var(--destructive);
+  font-size: 0.72rem;
+  font-weight: 700;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.header-gps-pill.is-gps-active {
+  background: rgba(22, 163, 74, 0.12);
+  color: #16a34a;
+  border-color: rgba(22, 163, 74, 0.3);
+  cursor: default;
+}
+
+.header-gps-pill.is-gps-blocked {
+  background: rgba(220, 38, 38, 0.12);
+  color: #dc2626;
+  border-color: rgba(220, 38, 38, 0.35);
+}
+
+.header-gps-pill.is-gps-blocked:hover {
+  background: rgba(220, 38, 38, 0.2);
+}
+
+.gps-pill-icon {
+  width: 0.9rem;
+  height: 0.9rem;
+}
+
+@media (max-width: 480px) {
+  .gps-pill-text {
+    display: none;
+  }
 }
 </style>

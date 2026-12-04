@@ -1,371 +1,263 @@
 <script setup lang="ts">
+import type { Component } from 'vue';
 import { computed } from 'vue';
 import { useSessionStore } from 'src/stores/session';
-import { useUnitsStore } from 'src/stores/units';
-import { useSpecializedStore } from 'src/stores/specialized';
 import { can, type Section } from 'src/types/auth';
-import { missions, missionStats, reportModules } from 'src/utils/data';
-import { fa } from 'src/utils/fa';
-import PanelCard from 'src/components/gov/PanelCard.vue';
-import StatCard from 'src/components/gov/StatCard.vue';
-import TrendAreaChart from 'src/components/gov/TrendAreaChart.vue';
 import {
   Map,
-  ShieldAlert,
-  Wheat,
-  Layers,
+  Building2,
+  Settings,
   BarChart3,
-  CheckCircle2,
-  Activity,
-  Target,
-  AlertTriangle,
-  Trophy,
-  ArrowLeft,
 } from 'lucide-vue-next';
 
-const sessionStore = useSessionStore();
-const unitsStore = useUnitsStore();
-const specializedStore = useSpecializedStore();
-
-const quickCards = computed<{
+interface DashboardHubCard {
   to: string;
   title: string;
   desc: string;
-  icon: any;
+  icon: Component;
+  iconClass: string;
   section: Section;
-  badge: string;
-  tag: string;
-}[]>(() => [
+  permission: string;
+  testId: string;
+  adminOnly?: boolean;
+}
+
+const sessionStore = useSessionStore();
+
+const allCards: DashboardHubCard[] = [
   {
     to: '/missions',
     title: 'ماموریت‌های بازرسی',
-    desc: 'مدیریت و مشاهده ماموریت‌های بازرسان و پایش زنده روی نقشه زون‌های شهری',
+    desc: 'مدیریت و مشاهده ماموریت‌های بازرسان، پایش زنده روی نقشه زون‌های شهری و تخصیص‌ها',
     icon: Map,
+    iconClass: 'icon-blue',
     section: 'missions',
-    badge: `${fa(missionStats.total)} ماموریت کل`,
-    tag: `${fa(missionStats.active)} فعال`,
+    permission: 'menu_missions',
+    testId: 'card-missions',
   },
   {
-    to: '/warnings',
-    title: 'مدیریت اخطار و پلمپ',
-    desc: 'مشاهده اخطارها، احکام پلمپ، تطبیق اخطارهای ماده ۲۷، امهال و صدور نامه',
-    icon: ShieldAlert,
-    section: 'warnings',
-    badge: `${fa(unitsStore.units.length)} پرونده فعال`,
-    tag: `${fa(unitsStore.article27Matches.length)} تطبیق ماده ۲۷`,
-  },
-  {
-    to: '/specialized',
-    title: 'ماژول‌های تخصصی اصناف',
-    desc: 'پایش و مانیتورینگ تخصصی اتحادیه‌های صنفی (سوپرمارکت، پروتئینی، رستوران، خودرو و خبازی‌ها)',
-    icon: Layers,
-    section: 'specialized',
-    badge: `${fa(specializedStore.allUnionsList.length)} اتحادیه تخصصی`,
-    tag: `${fa(specializedStore.units.length)} واحد تحت پایش`,
+    to: '/unions',
+    title: 'مدیریت اتحادیه‌های صنفی',
+    desc: 'کارتابل مشخصات اتحادیه‌های صنفی، اعضای هیئت‌مدیره، متصدیان و پروانه‌های کسب',
+    icon: Building2,
+    iconClass: 'icon-teal',
+    section: 'unions',
+    permission: 'menu_unions',
+    testId: 'card-unions',
   },
   {
     to: '/reports',
-    title: 'مرکز گزارشات و تحلیل‌ها',
-    desc: 'مشاهده و تحلیل داده‌ها، گزارش اخطارها با تقویم شمسی و لاگ پیامک‌ها',
+    title: 'گزارش‌گیری و تحلیل نظارتی',
+    desc: 'انواع گزارش‌های آماری و عملکردی سرکشی‌های میدانی، تخلفات صنفی، اخطاریه‌ها و وضعیت پرونده‌ها',
     icon: BarChart3,
+    iconClass: 'icon-amber',
     section: 'reports',
-    badge: `${fa(reportModules.length)} ماژول تحلیلی`,
-    tag: 'ارائه مدیریتی',
+    permission: 'menu_reports',
+    testId: 'card-reports',
   },
-]);
+  {
+    to: '/settings',
+    title: 'تنظیمات و پیکربندی سیستم',
+    desc: 'مدیریت کاربران ستادی و اتحادیه‌ها، ماتریس نقش‌ها و سطوح دسترسی و مدیریت ثوابت پایه',
+    icon: Settings,
+    iconClass: 'icon-purple',
+    section: 'settings',
+    permission: 'menu_settings',
+    testId: 'card-settings',
+  },
+];
 
-const allowedQuickCards = computed(() => {
+const missionChildPermissions = [
+  'menu_missions_gis',
+  'menu_missions_assignments',
+  'menu_missions_inspections',
+  'menu_inspections_new',
+  'menu_inspections_warnings',
+  'menu_inspections_seal',
+  'menu_inspections_unseal',
+];
+
+function hasCardPermission(card: DashboardHubCard): boolean {
+  if (sessionStore.hasPermission(card.permission)) return true;
+  if (card.permission === 'menu_missions') {
+    return missionChildPermissions.some((code) => sessionStore.hasPermission(code));
+  }
+  return false;
+}
+
+const allowedCards = computed(() => {
   if (!sessionStore.session) return [];
-  return quickCards.value.filter((c) => can(sessionStore.session!.role, c.section));
-});
-
-const myMissions = computed(() => {
-  return missions.filter(
-    (m) =>
-      m.inspector === 'آرین قانونی' ||
-      m.inspector === 'نوراله چشم‌فر' ||
-      m.inspector === sessionStore.session?.name
+  const role = sessionStore.session.role;
+  if (role === 'admin' || role === 'bossRoom') return allCards;
+  if (role === 'room' || role === 'union' || role === 'general') {
+    return allCards.filter((card) => card.section === 'missions' || card.section === 'reports');
+  }
+  if (role === 'inspector' || role === 'roomInspector') {
+    return allCards.filter((card) => card.section === 'missions');
+  }
+  return allCards.filter(
+    (card) => !card.adminOnly && can(role, card.section) && hasCardPermission(card),
   );
 });
 </script>
 
-
 <template>
-  <div v-if="sessionStore.session" class="dashboard-page">
-    <!-- Inspector View: Only 1 Strategic Card (Centered, No Tag, No Footer) -->
-    <div v-if="sessionStore.session.role === 'inspector'" class="inspector-dashboard-view">
+  <div v-if="sessionStore.session" class="dashboard-hub-view" data-testid="dashboard-page">
+    <!-- Multi-Role Card-Centric Grid (Unified across Admin and all roles) -->
+    <div
+      class="cards-grid-container"
+      :class="{ 'is-single-card': allowedCards.length === 1 }"
+    >
       <router-link
-        to="/missions/inspections"
-        class="quick-card shadow-card group inspector-hero-card"
-        data-testid="inspector-single-missions-card"
+        v-for="card in allowedCards"
+        :key="card.to"
+        :to="card.to"
+        :class="['hub-hero-card shadow-card group', `hub-card-${card.iconClass.replace('icon-', '')}`]"
+        :data-testid="card.testId"
       >
-        <span class="quick-icon-wrap">
-          <Map class="quick-icon" />
-        </span>
-        <h3 class="quick-title">ماموریت‌های بازرسی</h3>
-        <p class="quick-desc">
-          مدیریت و مشاهده ماموریت‌های بازرسان و پایش زنده روی نقشه زون‌های شهری
-        </p>
+        <div :class="['card-icon-wrap', card.iconClass]">
+          <component :is="card.icon" class="card-icon" />
+        </div>
+        <h2 class="card-title">{{ card.title }}</h2>
+        <p class="card-desc">{{ card.desc }}</p>
       </router-link>
     </div>
-
-    <!-- Standard Dashboard View for All Other Roles (Admin, General, Union) -->
-    <template v-else>
-      <div class="kpi-grid">
-        <StatCard label="ماموریت کل" :value="missionStats.total" :icon="Target" />
-        <StatCard label="تکمیل‌شده" :value="missionStats.done" :icon="CheckCircle2" tone="success" />
-        <StatCard label="در حال انجام" :value="missionStats.active" :icon="Activity" tone="warning" />
-        <StatCard label="فک پلمپ غیرمجاز" :value="unitsStore.units.filter((u) => u.status === 'unsealed').length" :icon="AlertTriangle" tone="destructive" />
-      </div>
-
-      <!-- 4 Modular Hub Cards (Hidden for Union and General / Chamber) -->
-      <div
-        v-if="sessionStore.session.role !== 'union' && sessionStore.session.role !== 'general'"
-        class="quick-cards-grid"
-      >
-        <router-link
-          v-for="card in allowedQuickCards"
-          :key="card.to"
-          :to="card.to"
-          class="quick-card shadow-card group"
-        >
-          <div class="quick-card-top">
-            <span class="quick-icon-wrap">
-              <component :is="card.icon" class="quick-icon" />
-            </span>
-            <span class="quick-tag">{{ card.tag }}</span>
-          </div>
-          <h3 class="quick-title">{{ card.title }}</h3>
-          <p class="quick-desc">{{ card.desc }}</p>
-          <div class="quick-footer">
-            <span class="quick-badge">{{ card.badge }}</span>
-            <span class="quick-enter">
-              <span>ورود به ماژول</span>
-              <ArrowLeft class="arrow-icon" />
-            </span>
-          </div>
-        </router-link>
-      </div>
-
-      <!-- Charts & High Risk Grid -->
-      <div class="charts-grid">
-        <PanelCard title="روند نظارتی اخطار و پلمپ">
-          <TrendAreaChart />
-        </PanelCard>
-      </div>
-    </template>
   </div>
 </template>
 
 <style scoped lang="scss">
-.dashboard-page {
+.dashboard-hub-view {
   display: flex;
   flex-direction: column;
-  gap: 1.5rem;
-  max-width: 80rem;
-  margin: 0 auto;
+  align-items: stretch;
+  justify-content: center;
   width: 100%;
+  max-width: 64rem;
+  margin-block: 1.5rem 3rem;
+  margin-inline: auto;
+  padding-inline: 1rem;
+  box-sizing: border-box;
 }
 
-.inspector-dashboard-view {
+.cards-grid-container {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.5rem;
+  width: 100%;
+
+  @media (min-width: 640px) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  &.is-single-card {
+    grid-template-columns: minmax(0, 1fr);
+    width: 100%;
+    max-width: 32rem;
+    margin-inline: auto;
+  }
+}
+
+.hub-hero-card {
+  width: 100%;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  max-width: 44rem;
-  width: 100%;
-  margin: 2rem auto;
-
-  .inspector-hero-card {
-    container-type: inline-size;
-    container-name: hero-card;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    text-align: center;
-    width: 100%;
-    padding: 3rem 1.5rem;
-    border-radius: 1.5rem;
-    background: var(--card);
-    border: 1px solid var(--border);
-    transition: all 0.25s ease;
-
-    &:hover {
-      transform: translateY(-2px);
-      border-color: var(--primary);
-      box-shadow: 0 16px 32px -8px rgba(37, 99, 235, 0.16);
-    }
-
-    .quick-icon-wrap {
-      width: 3.5rem;
-      height: 3.5rem;
-      border-radius: var(--radius-xl);
-      margin-bottom: 0.75rem;
-
-      .quick-icon {
-        width: 1.75rem;
-        height: 1.75rem;
-      }
-    }
-
-    .quick-title {
-      font-size: 1.375rem;
-      font-weight: 800;
-      color: var(--foreground);
-      margin: 0.5rem 0;
-    }
-
-    .quick-desc {
-      width: 100%;
-      max-width: 100%;
-      font-size: clamp(0.55rem, 3.1cqw, 0.9375rem);
-      line-height: 1.65;
-      color: var(--muted-foreground);
-      margin: 0;
-      text-align: center;
-      word-break: normal;
-      overflow-wrap: break-word;
-    }
-  }
-}
-
-.kpi-grid {
-  display: grid;
-  gap: 1rem;
-  grid-template-columns: repeat(1, 1fr);
-
-  @media (min-width: 640px) {
-    grid-template-columns: repeat(2, 1fr);
-  }
-  @media (min-width: 1280px) {
-    grid-template-columns: repeat(4, 1fr);
-  }
-}
-
-.quick-cards-grid {
-  display: grid;
-  gap: 1rem;
-  grid-template-columns: repeat(1, 1fr);
-
-  @media (min-width: 640px) {
-    grid-template-columns: repeat(2, 1fr);
-  }
-  @media (min-width: 1280px) {
-    grid-template-columns: repeat(4, 1fr);
-  }
-}
-
-.quick-card {
-  display: flex;
-  flex-direction: column;
-  border-radius: var(--radius-xl);
+  text-align: center;
+  padding: 2.75rem 1.75rem;
+  border-radius: 1.5rem;
+  background: var(--card);
   border: 1px solid var(--border);
-  background-color: var(--card);
-  padding: 1.25rem;
   text-decoration: none;
-  color: var(--card-foreground);
-  transition: all 0.2s ease;
+  color: inherit;
+  transition: all 0.25s ease;
+  min-height: 16rem;
+  box-sizing: border-box;
+
+  @media (max-width: 640px) {
+    padding: 2.25rem 1.25rem;
+  }
 
   &:hover {
-    transform: translateY(-2px);
-    border-color: oklch(from var(--primary) l c h / 40%);
+    transform: translateY(-4px);
+    box-shadow: 0 16px 32px -8px rgba(0, 0, 0, 0.12);
+  }
 
-    .arrow-icon {
-      transform: translateX(-4px);
-    }
+  &.hub-card-blue:hover {
+    border-color: #2563eb;
+    box-shadow: 0 16px 32px -8px rgba(37, 99, 235, 0.2);
+  }
+
+  &.hub-card-teal:hover {
+    border-color: #0d9488;
+    box-shadow: 0 16px 32px -8px rgba(13, 148, 136, 0.2);
+  }
+
+  &.hub-card-amber:hover {
+    border-color: #d97706;
+    box-shadow: 0 16px 32px -8px rgba(217, 119, 6, 0.2);
+  }
+
+  &.hub-card-purple:hover {
+    border-color: #7c3aed;
+    box-shadow: 0 16px 32px -8px rgba(124, 58, 237, 0.2);
   }
 }
 
-.quick-card-top {
+.card-icon-wrap {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  width: 100%;
+  justify-content: center;
+  width: 3.75rem;
+  height: 3.75rem;
+  border-radius: 1.15rem;
+  margin-bottom: 1.5rem;
+  flex-shrink: 0;
+
+  &.icon-blue {
+    background: rgba(37, 99, 235, 0.12);
+    color: #2563eb;
+  }
+
+  &.icon-teal {
+    background: rgba(13, 148, 136, 0.12);
+    color: #0d9488;
+  }
+
+  &.icon-amber {
+    background: rgba(217, 119, 6, 0.12);
+    color: #d97706;
+  }
+
+  &.icon-purple {
+    background: rgba(124, 58, 237, 0.12);
+    color: #7c3aed;
+  }
+
+  .card-icon {
+    width: 2rem;
+    height: 2rem;
+  }
 }
 
-.quick-icon-wrap {
-  display: grid;
-  width: 2.75rem;
-  height: 2.75rem;
-  place-items: center;
-  border-radius: var(--radius-lg);
-  background-color: oklch(from var(--primary) l c h / 12%);
-  color: var(--primary);
-  transition: all 0.2s ease;
-}
-
-.quick-tag {
-  font-size: 0.6875rem;
-  font-weight: 600;
-  padding: 0.125rem 0.5rem;
-  border-radius: 9999px;
-  background-color: var(--muted);
-  color: var(--muted-foreground);
-}
-
-.quick-card:hover .quick-icon-wrap {
-  background-color: var(--primary);
-  color: var(--primary-foreground);
-}
-
-.quick-icon {
-  width: 1.25rem;
-  height: 1.25rem;
-}
-
-.quick-title {
-  margin-top: 0.75rem;
-  font-size: 1rem;
-  font-weight: 700;
-  margin-bottom: 0.25rem;
-}
-
-.quick-desc {
-  font-size: 0.8125rem;
-  color: var(--muted-foreground);
-  margin-bottom: 0.875rem;
-  flex: 1;
-  line-height: 1.5;
-}
-
-.quick-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  border-top: 1px solid var(--border);
-  padding-top: 0.625rem;
-  margin-top: auto;
-}
-
-.quick-badge {
-  font-size: 0.75rem;
-  font-weight: 600;
+.card-title {
+  font-size: clamp(1.15rem, 2.2vw, 1.375rem);
+  font-weight: 800;
   color: var(--foreground);
+  margin: 0 0 0.75rem 0;
+  text-align: center;
 }
 
-.quick-enter {
-  display: flex;
-  align-items: center;
-  gap: 0.25rem;
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: var(--primary);
-}
-
-.arrow-icon {
-  width: 0.875rem;
-  height: 0.875rem;
-  transition: transform 0.2s ease;
-}
-
-.quick-card:hover .arrow-icon {
-  transform: translateX(-4px);
-}
-
-.charts-grid {
-  display: grid;
-  gap: 1.5rem;
-  grid-template-columns: 1fr;
+.card-desc {
+  width: 100%;
+  max-width: 100%;
+  font-size: clamp(0.82rem, 1.4vw, 0.9rem);
+  line-height: 1.7;
+  color: var(--muted-foreground);
+  margin: 0;
+  text-align: center;
+  word-break: normal;
+  overflow-wrap: break-word;
 }
 </style>

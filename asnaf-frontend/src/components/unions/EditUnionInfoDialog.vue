@@ -1,109 +1,171 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
-import type { UnionRegistryItem, UnionCategory } from 'src/types/asnaf';
-import { useUnionsStore } from 'src/stores/unions';
+import { computed, ref, watch } from 'vue';
+import type { QForm } from 'quasar';
 import { useQuasar } from 'quasar';
-import { Building2, X, Save } from 'lucide-vue-next';
+import { Building2, Save, X } from 'lucide-vue-next';
+import BaseButton from 'src/components/common/BaseButton.vue';
+import BaseInput from 'src/components/common/BaseInput.vue';
+import BaseSelect from 'src/components/common/BaseSelect.vue';
+import type { SelectOption } from 'src/components/common/BaseSelect.vue';
+import { useSessionStore } from 'src/stores/session';
+import { useUnionsStore } from 'src/stores/unions';
+import type { UnionRegistryItem } from 'src/types/asnaf';
+import {
+  cleanPersianText,
+  normalizeIranianPhone,
+  phoneRule,
+  requiredRule,
+} from 'src/utils/sharedValidators';
 
-const props = defineProps<{
-  modelValue: boolean;
-  union: UnionRegistryItem | null;
-}>();
+interface Props {
+  readonly modelValue: boolean;
+  readonly union: UnionRegistryItem | null;
+}
+
+const props = defineProps<Props>();
 
 const emit = defineEmits<{
   (e: 'update:modelValue', value: boolean): void;
-  (e: 'saved', updatedUnion: UnionRegistryItem): void;
+  (e: 'saved', union: UnionRegistryItem): void;
 }>();
 
 const $q = useQuasar();
+const sessionStore = useSessionStore();
 const unionsStore = useUnionsStore();
 
-const form = ref<{
-  name: string;
-  category: UnionCategory;
-  presidentName: string;
-  phone: string;
-  address: string;
-}>({
-  name: '',
-  category: 'distributive',
-  presidentName: '',
-  phone: '',
-  address: '',
-});
+const currentRole = computed(() => sessionStore.session?.role);
+const canEditUnionName = computed(
+  () => !isEditMode.value || currentRole.value === 'admin' || currentRole.value === 'bossRoom'
+);
+
+const formRef = ref<QForm | null>(null);
+const isSaving = ref(false);
+const errorMessage = ref<string | null>(null);
+
+const officialName = ref('');
+const unionCategoryConstantId = ref<string | null>(null);
+const presidentName = ref('');
+const phoneNumber = ref('');
+const address = ref('');
+
+const isEditMode = computed(() => props.union !== null);
+
+const categoryOptions = computed<SelectOption[]>(() =>
+  unionsStore.categoryLookups.map((item) => ({
+    label: item.title,
+    value: item.id,
+  }))
+);
+
+function requiredSelectRule(val: string | null): boolean | string {
+  return val && val.trim().length > 0 ? true : 'انتخاب رسته صنفی اتحادیه الزامی است.';
+}
+
+function populateForm(): void {
+  errorMessage.value = null;
+  if (props.union) {
+    officialName.value = props.union.officialName || props.union.name;
+    unionCategoryConstantId.value = props.union.unionCategoryConstantId;
+    presidentName.value = props.union.presidentName;
+    phoneNumber.value = props.union.phone;
+    address.value = props.union.address;
+  } else {
+    officialName.value = '';
+    unionCategoryConstantId.value = unionsStore.categoryLookups[0]?.id ?? null;
+    presidentName.value = '';
+    phoneNumber.value = '';
+    address.value = '';
+  }
+  formRef.value?.resetValidation();
+}
 
 watch(
-  () => [props.union, props.modelValue],
-  () => {
-    if (props.union) {
-      form.value = {
-        name: props.union.name,
-        category: props.union.category,
-        presidentName: props.union.presidentName,
-        phone: props.union.phone,
-        address: props.union.address,
-      };
-    } else {
-      form.value = {
-        name: '',
-        category: 'distributive',
-        presidentName: '',
-        phone: '',
-        address: '',
-      };
+  () => [props.modelValue, props.union?.id],
+  ([open]) => {
+    if (!open) return;
+    if (unionsStore.categoryLookups.length === 0 && !unionsStore.loadingLookups) {
+      void unionsStore.fetchLookups();
     }
+    populateForm();
   },
   { immediate: true }
 );
 
-function handleSave(): void {
-  if (!form.value.name.trim() || !form.value.presidentName.trim() || !form.value.phone.trim()) {
-    $q.notify({
-      type: 'warning',
-      message: 'لطفاً تمامی فیلدهای الزامی (نام، رئیس اتحادیه و شماره تماس) را پر نمایید.',
-      position: 'top',
-    });
-    return;
+watch(
+  () => unionsStore.categoryLookups,
+  (list) => {
+    if (props.modelValue && !props.union && !unionCategoryConstantId.value && list.length > 0) {
+      unionCategoryConstantId.value = list[0]?.id ?? null;
+    }
   }
+);
 
-  if (props.union) {
-    unionsStore.updateUnion(props.union.id, {
-      name: form.value.name.trim(),
-      category: form.value.category,
-      presidentName: form.value.presidentName.trim(),
-      phone: form.value.phone.trim(),
-      address: form.value.address.trim(),
-    });
+function closeDialog(): void {
+  if (isSaving.value) return;
+  emit('update:modelValue', false);
+}
 
-    const updated = unionsStore.getUnionById(props.union.id);
-    if (updated) {
-      emit('saved', updated);
+async function handleSave(): Promise<void> {
+  if (isSaving.value) return;
+
+  const isValid = await formRef.value?.validate();
+  if (!isValid || !unionCategoryConstantId.value) return;
+
+  const cleanOfficialName = cleanPersianText(officialName.value);
+  const cleanPresidentName = cleanPersianText(presidentName.value);
+  const cleanPhone = normalizeIranianPhone(phoneNumber.value);
+  const cleanAddress = cleanPersianText(address.value);
+
+  isSaving.value = true;
+  errorMessage.value = null;
+
+  try {
+    let savedUnion: UnionRegistryItem;
+
+    if (props.union) {
+      savedUnion = await unionsStore.updateUnion({
+        id: props.union.id,
+        officialName: cleanOfficialName,
+        unionCategoryConstantId: unionCategoryConstantId.value,
+        presidentName: cleanPresidentName,
+        phoneNumber: cleanPhone,
+        address: cleanAddress || undefined,
+        disabled: props.union.disabled,
+      });
+      $q.notify({
+        type: 'positive',
+        message: `اطلاعات اتحادیه «${savedUnion.name}» با موفقیت ویرایش شد.`,
+        position: 'top',
+      });
+    } else {
+      savedUnion = await unionsStore.createUnion({
+        officialName: cleanOfficialName,
+        unionCategoryConstantId: unionCategoryConstantId.value,
+        presidentName: cleanPresidentName,
+        phoneNumber: cleanPhone,
+        address: cleanAddress || undefined,
+      });
+      $q.notify({
+        type: 'positive',
+        message: `اتحادیه جدید «${savedUnion.name}» با موفقیت ثبت شد.`,
+        position: 'top',
+      });
     }
 
+    emit('saved', savedUnion);
+    emit('update:modelValue', false);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'خطا در ذخیره‌سازی اطلاعات اتحادیه';
+    errorMessage.value = msg;
     $q.notify({
-      type: 'positive',
-      message: 'اطلاعات اتحادیه با موفقیت به‌روزرسانی شد.',
+      type: 'negative',
+      message: msg,
       position: 'top',
+      timeout: 5000,
     });
-  } else {
-    const created = unionsStore.addUnion({
-      name: form.value.name.trim(),
-      category: form.value.category,
-      presidentName: form.value.presidentName.trim(),
-      phone: form.value.phone.trim(),
-      address: form.value.address.trim(),
-    });
-
-    emit('saved', created);
-
-    $q.notify({
-      type: 'positive',
-      message: `اتحادیه «${created.name}» با موفقیت تعریف و ثبت شد.`,
-      position: 'top',
-    });
+  } finally {
+    isSaving.value = false;
   }
-
-  emit('update:modelValue', false);
 }
 </script>
 
@@ -111,128 +173,139 @@ function handleSave(): void {
   <q-dialog
     :model-value="modelValue"
     persistent
-    transition-show="scale"
-    transition-hide="scale"
     @update:model-value="emit('update:modelValue', $event)"
   >
-    <q-card class="edit-union-card" dir="rtl" data-testid="edit-union-info-dialog">
-      <!-- Header -->
-      <q-card-section class="modal-header">
-        <div class="header-content">
+    <div class="edit-union-modal" data-testid="edit-union-dialog">
+      <div class="modal-header">
+        <div class="header-identity">
           <div class="header-icon-wrap">
             <Building2 class="header-icon" />
           </div>
           <div>
-            <h3 class="header-title">{{ union ? 'ویرایش اطلاعات اتحادیه' : 'تعریف اتحادیه جدید' }}</h3>
+            <h3 class="header-title">
+              {{ isEditMode ? 'ویرایش مشخصات اتحادیه صنفی' : 'ثبت اتحادیه صنفی جدید' }}
+            </h3>
           </div>
         </div>
-        <button type="button" class="btn-close" @click="emit('update:modelValue', false)">
-          <X class="icon-sm" />
-        </button>
-      </q-card-section>
 
-      <q-separator />
+        <BaseButton
+          variant="ghost"
+          size="xs"
+          :icon="X"
+          :disable="isSaving"
+          test-id="btn-close-edit-union-dialog"
+          @click="closeDialog"
+        />
+      </div>
 
-      <!-- Form Body -->
-      <q-card-section class="modal-body">
-        <form @submit.prevent="handleSave" class="form-grid">
-          <!-- نام اتحادیه -->
-          <div class="form-group full-width">
-            <label class="form-label" for="union-name-input">نام رسمی اتحادیه:</label>
-            <input
-              id="union-name-input"
-              v-model="form.name"
-              type="text"
-              required
-              class="form-input"
-              data-testid="input-union-name"
-            />
+      <q-form ref="formRef" greedy class="modal-form" @submit.prevent="handleSave">
+        <div class="modal-body">
+          <div class="form-grid">
+            <div class="form-field full-width">
+              <BaseInput
+                v-model="officialName"
+                :label="isEditMode && !canEditUnionName ? 'نام رسمی اتحادیه (تنها مدیر سامانه و مدیر اتاق اصناف مجاز به تغییر هستند)' : 'نام رسمی اتحادیه'"
+                required
+                normalize-mode="persian"
+                :maxlength="200"
+                :rules="[requiredRule('نام رسمی اتحادیه')]"
+                :disable="isSaving || !canEditUnionName"
+                :readonly="!canEditUnionName"
+                test-id="input-union-official-name"
+              />
+            </div>
+
+            <div class="form-field">
+              <BaseSelect
+                v-model="unionCategoryConstantId"
+                label="رسته / گروه صنفی"
+                :options="categoryOptions"
+                :loading="unionsStore.loadingLookups"
+                required
+                :rules="[requiredSelectRule]"
+                test-id="select-union-category"
+              />
+            </div>
+
+            <div class="form-field">
+              <BaseInput
+                v-model="presidentName"
+                label="نام رئیس اتحادیه"
+                required
+                normalize-mode="persian"
+                :maxlength="150"
+                :rules="[requiredRule('نام رئیس اتحادیه')]"
+                test-id="input-union-president"
+              />
+            </div>
+
+            <div class="form-field full-width">
+              <BaseInput
+                v-model="phoneNumber"
+                label="شماره تماس اتحادیه"
+                type="tel"
+                dir="ltr"
+                required
+                normalize-mode="phone"
+                :maxlength="15"
+                :rules="[requiredRule('شماره تماس'), phoneRule()]"
+                test-id="input-union-phone"
+              />
+            </div>
+
+            <div class="form-field full-width">
+              <BaseInput
+                v-model="address"
+                label="آدرس دبیرخانه / دفتر اتحادیه"
+                type="textarea"
+                :rows="3"
+                normalize-mode="persian"
+                :maxlength="500"
+                test-id="input-union-address"
+                @submit="handleSave"
+              />
+            </div>
           </div>
 
-          <!-- رسته / دسته‌بندی -->
-          <div class="form-group">
-            <label class="form-label" for="union-category-select">رسته اتحادیه:</label>
-            <select
-              id="union-category-select"
-              v-model="form.category"
-              class="form-select"
-              data-testid="select-union-category"
-            >
-              <option value="distributive">توزیعی - خدماتی</option>
-              <option value="productive">تولیدی - خدماتی</option>
-            </select>
+          <div v-if="errorMessage" class="backend-error-box" data-testid="edit-union-error-box">
+            {{ errorMessage }}
           </div>
+        </div>
 
-          <!-- نام رئیس اتحادیه -->
-          <div class="form-group">
-            <label class="form-label" for="union-president-input">نام رئیس اتحادیه:</label>
-            <input
-              id="union-president-input"
-              v-model="form.presidentName"
-              type="text"
-              required
-              class="form-input"
-              data-testid="input-union-president"
-            />
-          </div>
-
-          <!-- شماره تماس -->
-          <div class="form-group full-width">
-            <label class="form-label" for="union-phone-input">شماره تماس دفتر اتحادیه:</label>
-            <input
-              id="union-phone-input"
-              v-model="form.phone"
-              type="text"
-              required
-              class="form-input ltr-input"
-              data-testid="input-union-phone"
-            />
-          </div>
-
-          <!-- نشانی دفتر مرکزی -->
-          <div class="form-group full-width">
-            <label class="form-label" for="union-address-input">نشانی کامل دفتر مرکزی:</label>
-            <textarea
-              id="union-address-input"
-              v-model="form.address"
-              rows="3"
-              class="form-textarea"
-              data-testid="textarea-union-address"
-            ></textarea>
-          </div>
-        </form>
-      </q-card-section>
-
-      <q-separator />
-
-      <!-- Footer Actions -->
-      <q-card-actions class="modal-footer">
-        <button type="button" class="btn-cancel" @click="emit('update:modelValue', false)">
-          انصراف
-        </button>
-        <button type="button" class="btn-save" @click="handleSave" data-testid="btn-save-union-info">
-          <Save class="icon-sm" />
-          <span>{{ union ? 'ذخیره تغییرات اتحادیه' : 'ثبت و ایجاد اتحادیه' }}</span>
-        </button>
-      </q-card-actions>
-    </q-card>
+        <div class="modal-footer">
+          <BaseButton
+            variant="secondary"
+            label="انصراف"
+            :disable="isSaving"
+            test-id="btn-cancel-edit-union"
+            @click="closeDialog"
+          />
+          <BaseButton
+            type="submit"
+            variant="primary"
+            :icon="Save"
+            :label="isEditMode ? 'ذخیره تغییرات' : 'ثبت اتحادیه'"
+            :loading="isSaving"
+            test-id="btn-save-edit-union"
+          />
+        </div>
+      </q-form>
+    </div>
   </q-dialog>
 </template>
 
 <style scoped lang="scss">
-.edit-union-card {
-  width: 100%;
-  max-width: 36rem;
+.edit-union-modal {
+  width: min(620px, 95vw);
   max-height: 90vh;
-  max-height: 90dvh;
-  display: flex;
-  flex-direction: column;
-  border-radius: var(--radius-xl, 1rem);
   background-color: var(--card);
   color: var(--card-foreground);
-  box-shadow: 0 20px 45px rgba(0, 0, 0, 0.25);
+  border-radius: var(--radius-xl);
   border: 1px solid var(--border);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.25);
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
 
 .modal-header {
@@ -240,51 +313,51 @@ function handleSave(): void {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 1rem 1.25rem;
-  background-color: var(--muted);
-}
-
-.header-content {
-  display: flex;
-  align-items: center;
   gap: 0.75rem;
-}
+  padding: 1rem 1.25rem;
+  border-block-end: 1px solid var(--border);
 
-.header-icon-wrap {
-  display: grid;
-  place-items: center;
-  width: 2.5rem;
-  height: 2.5rem;
-  border-radius: 0.5rem;
-  background-color: oklch(from var(--primary) l c h / 12%);
-  color: var(--primary);
-}
+  .header-identity {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+  }
 
-.header-icon {
-  width: 1.35rem;
-  height: 1.35rem;
-}
+  .header-icon-wrap {
+    display: grid;
+    place-items: center;
+    width: 2.5rem;
+    height: 2.5rem;
+    border-radius: var(--radius-md);
+    background-color: oklch(from var(--primary) l c h / 12%);
+    color: var(--primary);
+    flex-shrink: 0;
+  }
 
-.header-title {
-  margin: 0;
-  font-size: 1.05rem;
-  font-weight: 700;
-  color: var(--foreground);
-}
+  .header-icon {
+    width: 1.35rem;
+    height: 1.35rem;
+  }
 
-.btn-close {
-  display: grid;
-  place-items: center;
-  background: none;
-  border: none;
-  padding: 0.35rem;
-  border-radius: 0.375rem;
-  color: var(--muted-foreground);
-  cursor: pointer;
-
-  &:hover {
+  .header-title {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 700;
     color: var(--foreground);
   }
+
+  .header-sub {
+    margin: 0.15rem 0 0;
+    font-size: 0.75rem;
+    color: var(--muted-foreground);
+  }
+}
+
+.modal-form {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 .modal-body {
@@ -292,6 +365,9 @@ function handleSave(): void {
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.875rem;
 }
 
 .form-grid {
@@ -304,51 +380,23 @@ function handleSave(): void {
   }
 }
 
-.form-group {
-  display: flex;
-  flex-direction: column;
-  gap: 0.35rem;
+.form-field {
+  min-width: 0;
 
   &.full-width {
     grid-column: 1 / -1;
   }
 }
 
-.form-label {
-  font-size: 0.8125rem;
-  font-weight: 600;
-  color: var(--foreground);
-}
-
-.form-input,
-.form-select,
-.form-textarea {
-  width: 100%;
-  padding: 0.55rem 0.75rem;
-  border-radius: var(--radius-md, 0.375rem);
-  border: 1px solid var(--border);
-  background-color: var(--background);
-  color: var(--foreground);
-  font-family: inherit;
-  font-size: 0.875rem;
-
-  &:focus {
-    outline: none;
-    border-color: var(--primary);
-    box-shadow: 0 0 0 2px oklch(from var(--primary) l c h / 20%);
-  }
-
-  &.ltr-input {
-    direction: ltr;
-    text-align: left;
-    font-family: 'Vazirmatn', inherit, sans-serif;
-  }
-}
-
-.form-textarea {
-  resize: vertical;
-  min-height: 4.5rem;
-  line-height: 1.45;
+.backend-error-box {
+  padding: 0.65rem 0.85rem;
+  border-radius: var(--radius-md);
+  background-color: oklch(from var(--destructive) l c h / 12%);
+  border: 1px solid var(--destructive);
+  color: var(--destructive);
+  font-size: 0.8rem;
+  font-weight: 700;
+  line-height: 1.5;
 }
 
 .modal-footer {
@@ -359,44 +407,6 @@ function handleSave(): void {
   gap: 0.5rem;
   padding: 0.875rem 1.25rem;
   background-color: var(--muted);
-}
-
-.btn-cancel {
-  padding: 0.5rem 1rem;
-  border-radius: var(--radius-md, 0.375rem);
-  border: 1px solid var(--border);
-  background: var(--card);
-  color: var(--foreground);
-  font-size: 0.8125rem;
-  font-weight: 500;
-  cursor: pointer;
-
-  &:hover {
-    background-color: var(--muted);
-  }
-}
-
-.btn-save {
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
-  padding: 0.5rem 1.25rem;
-  border-radius: var(--radius-md, 0.375rem);
-  border: none;
-  background-color: var(--primary);
-  color: var(--primary-foreground);
-  font-size: 0.8125rem;
-  font-weight: 600;
-  cursor: pointer;
-
-  &:hover {
-    opacity: 0.9;
-  }
-}
-
-.icon-sm {
-  width: 1rem;
-  height: 1rem;
+  border-block-start: 1px solid var(--border);
 }
 </style>
-

@@ -12,7 +12,7 @@ using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Caching.Distributed;
-using Nest;
+using Elastic.Clients.Elasticsearch;
 using Sin.Microservices.Course.CustomerFilterActions;
 
 namespace Cloudland.APM.Microservices.AppManagement.Controller;
@@ -26,7 +26,7 @@ public class ConstantController(
     IMediator mediator,
     IMapper mapper,
     IDistributedCache distributedCache,
-    IElasticClient elasticClient,
+    ElasticsearchClient elasticClient,
     IPublishEndpoint publishEndpoint) :
     BaseController<ConstantDTO, Guid>(mediator, mapper, distributedCache, elasticClient, publishEndpoint)
 {
@@ -145,7 +145,7 @@ public class ConstantController(
     [ProducesResponseType(typeof(ConstantDTO), (int)HttpStatusCode.Created)]
     [ProducesResponseType((int)HttpStatusCode.BadRequest)]
     [ModelValidation]
-    [Authorize(Roles = "admin")]
+    [Authorize(Roles = "admin,bossRoom,bossroom,room,general")]
     public async Task<IActionResult> AddConstant([FromBody] ConstantDTO constant)
     {
         var constantToReturn = await _mediator.Send(new AddConstantCommand(constant));
@@ -159,7 +159,7 @@ public class ConstantController(
     [ProducesResponseType((int)HttpStatusCode.BadRequest)]
     [ProducesResponseType((int)HttpStatusCode.NotFound)]
     [ModelValidation]
-    [Authorize(Roles = "admin")]
+    [Authorize(Roles = "admin,bossRoom,bossroom,room,general")]
     public async Task<IActionResult> UpdateConstant([FromBody] ConstantDTO constant)
     {
         var constantToReturn = await _mediator.Send(new UpdateConstantCommand(constant));
@@ -172,7 +172,7 @@ public class ConstantController(
     [Produces("application/json")]
     [ProducesResponseType((int)HttpStatusCode.NotFound)]
     [ProducesResponseType((int)HttpStatusCode.NoContent)]
-    [Authorize(Roles = "admin")]
+    [Authorize(Roles = "admin,bossRoom,bossroom,room,general")]
     public async Task<IActionResult> DeleteConstant(Guid id)
     {
         var constant = await _mediator.Send(new GetConstantByIdQuery(id));
@@ -193,7 +193,7 @@ public class ConstantController(
     [ProducesResponseType((int)HttpStatusCode.NotFound)]
     [ProducesResponseType((int)HttpStatusCode.NoContent)]
     [ProducesResponseType((int)HttpStatusCode.BadRequest)]
-    [Authorize(Roles = "admin")]
+    [Authorize(Roles = "admin,bossRoom,bossroom,room,general")]
     public async Task<IActionResult> DeleteAllChildByParentIdConstant(Guid parentId)
     {
         var constant = await _mediator.Send(new GetTreeConstantQuery(parentId));

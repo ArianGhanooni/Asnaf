@@ -10,7 +10,7 @@ using Minio.DataModel.Encryption;
 using Minio.DataModel.ILM;
 using Minio.DataModel.Notification;
 using Minio.DataModel.Tags;
-using Nest;
+using Elastic.Clients.Elasticsearch;
 using cloudland.APM.DTO.MinioObjects;
 using Bucket = Minio.DataModel.Bucket;
 
@@ -21,9 +21,9 @@ namespace cloudland.APM.Microservices.Storage.Controller;
 [ApiController]
 [ApiExplorerSettings(GroupName = "v1")]
 [Authorize]
-public class BucketsController(IMinioClient minioClient, IElasticClient _elasticClient) : ControllerBase
+public class BucketsController(IMinioClient minioClient, ElasticsearchClient _elasticClient) : ControllerBase
 {
-    public IElasticClient ElasticClient { get; } = _elasticClient;
+    public ElasticsearchClient ElasticClient { get; } = _elasticClient;
 
     [HttpGet("ListBuckets")]
     [ProducesResponseType(typeof(Collection<Bucket>), (int)HttpStatusCode.OK)]

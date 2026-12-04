@@ -1,6 +1,8 @@
 using System.Text;
+using Cloudland.APM.DataBaseContext;
 using Cloudland.APM.Models.JWT;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 
 namespace Cloudland.APM.Microservices.AppManagement.Extensions;
@@ -19,39 +21,50 @@ public static class JwtExtensions
         });
         services.AddAuthentication().AddJwtBearer(options =>
         {
-            // options.SaveToken = false;
-            // options.RequireHttpsMetadata = false;
-
-
             options.TokenValidationParameters = new TokenValidationParameters
             {
                 ValidateIssuer = true,
                 ValidateAudience = true,
                 ValidateIssuerSigningKey = true,
                 ValidateLifetime = true,
+                ClockSkew = TimeSpan.Zero,
                 ValidIssuer = jwtSettings.Issuer,
                 ValidAudience = jwtSettings.Audience,
                 IssuerSigningKey = new SymmetricSecurityKey(secretKey)
             };
             
-            // This event allows JWT to be read from a cookie if present
             options.Events = new JwtBearerEvents
             {
                 OnMessageReceived = context =>
                 {
-                    // Check for token in "Authorization" header (Bearer token)
                     var accessToken = context.Request.Headers["Authorization"].FirstOrDefault();
                     if (!string.IsNullOrEmpty(accessToken) && accessToken.StartsWith("Bearer "))
                     {
                         context.Token = accessToken["Bearer ".Length..].Trim();
                     }
-                    // If no token in header, check for token in a cookie named "jwt_token" (or whatever name you use for the access token cookie)
-                    // This is only if you decide to put the access token in an HttpOnly cookie as well.
                     else if (context.Request.Cookies.ContainsKey("jwt_token")) 
                     {
                         context.Token = context.Request.Cookies["jwt_token"];
                     }
                     return Task.CompletedTask;
+                },
+                OnTokenValidated = async context =>
+                {
+                    var db = context.HttpContext.RequestServices.GetService<APMDBContext>();
+                    if (db != null)
+                    {
+                        var sidClaim = context.Principal?.FindFirst(System.Security.Claims.ClaimTypes.Sid)?.Value
+                                      ?? context.Principal?.FindFirst(System.IdentityModel.Tokens.Jwt.JwtRegisteredClaimNames.Jti)?.Value;
+
+                        if (Guid.TryParse(sidClaim, out var fusionUserId))
+                        {
+                            var profile = await db.BaseProfiles.AsNoTracking().FirstOrDefaultAsync(p => p.FusionUserId == fusionUserId);
+                            if (profile != null && profile.Disabled)
+                            {
+                                context.Fail("حساب کاربری شما غیرفعال شده است.");
+                            }
+                        }
+                    }
                 }
             };
         });

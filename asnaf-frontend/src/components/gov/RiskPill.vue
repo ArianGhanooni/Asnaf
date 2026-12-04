@@ -1,17 +1,26 @@
 <script setup lang="ts">
+import { computed } from 'vue';
 import type { RiskLevel } from 'src/types/asnaf';
-import { riskLabels } from 'src/types/asnaf';
+import { useUnitsStore } from 'src/stores/units';
+import { resolveRiskLevelLabel } from 'src/utils/fuzzyRiskEngine';
 import { fa } from 'src/utils/fa';
 
-defineProps<{
+const props = defineProps<{
   level: RiskLevel;
-  score?: number;
+  score?: number | undefined;
+  label?: string | undefined;
 }>();
+
+const unitsStore = useUnitsStore();
+
+const displayLabel = computed(
+  () => props.label || resolveRiskLevelLabel(props.level, unitsStore.fuzzyRiskSettings),
+);
 </script>
 
 <template>
-  <span :class="['risk-pill', `risk-${level}`]">
-    {{ riskLabels[level] }}
+  <span :class="['risk-pill', `risk-${level}`]" :data-testid="`risk-pill-${level}`">
+    {{ displayLabel }}
     <template v-if="score !== undefined"> · {{ fa(score) }}</template>
   </span>
 </template>
@@ -23,7 +32,7 @@ defineProps<{
   border-radius: 9999px;
   padding: 0.125rem 0.625rem;
   font-size: 0.75rem;
-  font-weight: 500;
+  font-weight: 600;
   white-space: nowrap;
 }
 

@@ -1,4 +1,5 @@
-using Nest;
+using Elastic.Clients.Elasticsearch;
+using Elastic.Transport;
 //using Sin.Course.DTO;
 //using Sin.Course.DTO.JsonObjects;
 
@@ -11,20 +12,35 @@ public static class ElasticsearchExtensions
         var url = configuration["elasticsearch:url"];
         var defaultIndex = configuration["elasticsearch:index"];
 
-        if (url == null) return;
-        var settings = new ConnectionSettings(new Uri(url))
-            .DefaultIndex(defaultIndex)
+        if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            services.AddSingleton(new ElasticsearchClient());
+            return;
+        }
+
+        var settings = new ElasticsearchClientSettings(uri)
             .PrettyJson()
-            .EnableApiVersioningHeader()
             .EnableHttpCompression()
             .ServerCertificateValidationCallback((_, _, _, _) => true);
-        settings.BasicAuthentication(configuration["elasticsearch:userName"], configuration["elasticsearch:password"]);
+
+        if (!string.IsNullOrWhiteSpace(defaultIndex))
+        {
+            settings.DefaultIndex(defaultIndex);
+        }
+
+        var userName = configuration["elasticsearch:userName"];
+        var password = configuration["elasticsearch:password"];
+        if (!string.IsNullOrEmpty(userName) && !string.IsNullOrEmpty(password))
+        {
+            settings.Authentication(new BasicAuthentication(userName, password));
+        }
+
         AddDefaultMappings(settings);
-        var client = new ElasticClient(settings);
-        services.AddSingleton<IElasticClient>(client);
+        var client = new ElasticsearchClient(settings);
+        services.AddSingleton(client);
     }
 
-    private static void AddDefaultMappings(ConnectionSettings settings)
+    private static void AddDefaultMappings(ElasticsearchClientSettings settings)
     {
         /*settings.DefaultMappingFor<CourseDTO>(m => m
             .IndexName(nameof(CourseDTO).ToLower())

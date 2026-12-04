@@ -1,0 +1,285 @@
+name: Deploy Backend
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.merged == true && github.event.pull_request.head.ref == 'dev')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && 'main' || github.ref }}
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
+
+      - name: Restore Microservices
+        run: |
+          dotnet restore Cloudland.APM.Microservices.AppManagement/Cloudland.APM.Microservices.AppManagement.csproj -r linux-x64
+          dotnet restore Cloudland.Asnaf.Microservice/Cloudland.Asnaf.Microservice.csproj -r linux-x64
+          dotnet restore Cloudland.APM.Microservices.Authentication/Cloudland.APM.Microservices.Authentication.csproj -r linux-x64
+          dotnet restore Cloudland.APM.Microservices.Gateway/Cloudland.APM.Microservices.Gateway.csproj -r linux-x64
+
+      - name: Publish Microservices (Lean Self-Contained)
+        run: |
+          set -euo pipefail
+          COMMON_ARGS=(
+            -c Release
+            -r linux-x64
+            --self-contained true
+            --no-restore
+            -p:DebugType=None
+            -p:DebugSymbols=false
+            "-p:SatelliteResourceLanguages=en%3Bfa"
+          )
+
+          dotnet publish Cloudland.APM.Microservices.AppManagement/Cloudland.APM.Microservices.AppManagement.csproj "${COMMON_ARGS[@]}" -o publish/AppManagement
+          dotnet publish Cloudland.Asnaf.Microservice/Cloudland.Asnaf.Microservice.csproj "${COMMON_ARGS[@]}" -o publish/Asnaf
+          dotnet publish Cloudland.APM.Microservices.Authentication/Cloudland.APM.Microservices.Authentication.csproj "${COMMON_ARGS[@]}" -o publish/Authentication
+          dotnet publish Cloudland.APM.Microservices.Gateway/Cloudland.APM.Microservices.Gateway.csproj "${COMMON_ARGS[@]}" -o publish/Gateway
+
+      - name: Prepare deduplicated artifact bundle
+        run: |
+          python3 - <<'PYEOF'
+          import hashlib, os, stat
+
+          services = ["AppManagement", "Asnaf", "Authentication", "Gateway"]
+          pool_dir = os.path.join("bundle", "pool")
+          manifest_dir = os.path.join("bundle", "manifests")
+          os.makedirs(pool_dir, exist_ok=True)
+          os.makedirs(manifest_dir, exist_ok=True)
+
+          raw_bytes = 0
+          raw_files = 0
+          unique_sizes = {}
+
+          for svc in services:
+              svc_root = os.path.join("publish", svc)
+              manifest_lines = []
+              for root, _, files in os.walk(svc_root):
+                  for fn in sorted(files):
+                      src = os.path.join(root, fn)
+                      rel = os.path.relpath(src, svc_root).replace(os.sep, "/")
+                      st = os.stat(src)
+                      mode = f"{stat.S_IMODE(st.st_mode):04o}"
+                      raw_bytes += st.st_size
+                      raw_files += 1
+
+                      h = hashlib.sha256()
+                      with open(src, "rb") as f:
+                          while True:
+                              chunk = f.read(1048576)
+                              if not chunk:
+                                  break
+                              h.update(chunk)
+                      digest = h.hexdigest()
+
+                      pool_path = os.path.join(pool_dir, digest)
+                      if not os.path.exists(pool_path):
+                          os.link(src, pool_path)
+                      unique_sizes[digest] = st.st_size
+                      manifest_lines.append(f"{digest}\t{mode}\t{rel}\n")
+
+              manifest_lines.sort(key=lambda line: line.split("\t", 2)[2])
+              with open(os.path.join(manifest_dir, f"{svc}.tsv"), "w", encoding="utf-8") as mf:
+                  mf.writelines(manifest_lines)
+
+          unique_bytes = sum(unique_sizes.values())
+          print(f"Raw publish total: {raw_bytes / 1024 / 1024:.1f} MB ({raw_files} files)")
+          print(f"Deduplicated pool: {unique_bytes / 1024 / 1024:.1f} MB ({len(unique_sizes)} unique files)")
+          PYEOF
+
+      - name: Install deployment tools
+        run: |
+          if ! command -v sshpass >/dev/null 2>&1 || ! command -v rsync >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq sshpass rsync
+          fi
+
+      - name: Upload published artifacts to server
+        env:
+          SSHPASS: ${{ secrets.SERVER_PASSWORD }}
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_PORT: ${{ vars.SERVER_PORT || secrets.SERVER_PORT || '22' }}
+        run: |
+          set -euo pipefail
+          SSH_FLAGS="-p ${SERVER_PORT} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o TCPKeepAlive=yes -o Compression=no"
+          RSYNC_SSH="sshpass -e ssh ${SSH_FLAGS}"
+
+          retry_cmd() {
+            local max_attempts=3
+            local attempt=1
+            while true; do
+              if "$@"; then
+                return 0
+              fi
+              if [ "$attempt" -ge "$max_attempts" ]; then
+                echo "::error::Command failed after ${max_attempts} attempts: $*"
+                return 1
+              fi
+              echo "Attempt ${attempt} failed; retrying in $((attempt * 5))s..."
+              sleep $((attempt * 5))
+              attempt=$((attempt + 1))
+            done
+          }
+
+          retry_cmd sshpass -e ssh $SSH_FLAGS "$SERVER_USER@$SERVER_HOST" \
+            "mkdir -p /opt/apps/asnaf/.deploy-cache/pool /opt/apps/asnaf/.deploy-cache/manifests"
+
+          echo "==> Syncing deduplicated blob pool..."
+          retry_cmd rsync -rltz --compress-level=6 --ignore-existing --partial --timeout=120 --stats \
+            -e "$RSYNC_SSH" \
+            bundle/pool/ "$SERVER_USER@$SERVER_HOST:/opt/apps/asnaf/.deploy-cache/pool/"
+
+          echo "==> Syncing service manifests..."
+          retry_cmd rsync -rltz --delete --timeout=60 \
+            -e "$RSYNC_SSH" \
+            bundle/manifests/ "$SERVER_USER@$SERVER_HOST:/opt/apps/asnaf/.deploy-cache/manifests/"
+
+      - name: Swap binaries and restart services
+        env:
+          SSHPASS: ${{ secrets.SERVER_PASSWORD }}
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_PORT: ${{ vars.SERVER_PORT || secrets.SERVER_PORT || '22' }}
+        run: |
+          SSH_FLAGS="-p ${SERVER_PORT} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o TCPKeepAlive=yes"
+          sshpass -e ssh $SSH_FLAGS "$SERVER_USER@$SERVER_HOST" bash -s <<'EOF'
+            set -euo pipefail
+
+            CACHE_DIR="/opt/apps/asnaf/.deploy-cache"
+            POOL_DIR="${CACHE_DIR}/pool"
+            MANIFEST_DIR="${CACHE_DIR}/manifests"
+            STAGING_DIR="/opt/apps/asnaf/.deploy-staging"
+            DIRS=(AppManagement Asnaf Authentication Gateway)
+            SERVICES=(
+              asnaf-gateway.service
+              asnaf-appmanagement.service
+              asnaf-auth.service
+              asnaf-microservice.service
+            )
+
+            echo "==> Phase 1: Materializing staging directory while services remain live..."
+            rm -rf "$STAGING_DIR"
+            mkdir -p "$STAGING_DIR"
+
+            for dir in "${DIRS[@]}"; do
+              manifest="${MANIFEST_DIR}/${dir}.tsv"
+              if [ ! -s "$manifest" ]; then
+                echo "Missing or empty manifest: $manifest"
+                exit 1
+              fi
+              svc_stage="${STAGING_DIR}/${dir}"
+              mkdir -p "$svc_stage"
+              while IFS=$'\t' read -r hash mode rel; do
+                [ -z "$hash" ] && continue
+                pool_file="${POOL_DIR}/${hash}"
+                if [ ! -f "$pool_file" ]; then
+                  echo "Missing pool blob ${hash} for ${dir}/${rel}"
+                  exit 1
+                fi
+                target="${svc_stage}/${rel}"
+                mkdir -p "$(dirname "$target")"
+                ln "$pool_file" "$target" 2>/dev/null || cp -p "$pool_file" "$target"
+                chmod "$mode" "$target"
+              done < "$manifest"
+            done
+
+            for exe in \
+              "${STAGING_DIR}/AppManagement/Cloudland.APM.Microservices.AppManagement" \
+              "${STAGING_DIR}/Asnaf/Cloudland.Asnaf.Microservice" \
+              "${STAGING_DIR}/Authentication/Cloudland.APM.Microservices.Authentication" \
+              "${STAGING_DIR}/Gateway/Cloudland.APM.Microservices.Gateway"; do
+              if [ ! -f "$exe" ]; then
+                echo "Missing staged executable: $exe"
+                exit 1
+              fi
+            done
+
+            echo "==> Phase 2: Stopping services and syncing cleanly with --delete..."
+            systemctl stop "${SERVICES[@]}"
+
+            for dir in "${DIRS[@]}"; do
+              mkdir -p "/opt/apps/asnaf/$dir"
+              rsync -a --delete \
+                --exclude='.env' \
+                --exclude='DataProtectionKeys' \
+                --exclude='DataProtectionKeys/**' \
+                --exclude='Logs' \
+                --exclude='Logs/**' \
+                --exclude='logs' \
+                --exclude='logs/**' \
+                --exclude='*.log' \
+                "${STAGING_DIR}/${dir}/" "/opt/apps/asnaf/${dir}/"
+            done
+
+            chmod +x \
+              /opt/apps/asnaf/AppManagement/Cloudland.APM.Microservices.AppManagement \
+              /opt/apps/asnaf/Asnaf/Cloudland.Asnaf.Microservice \
+              /opt/apps/asnaf/Authentication/Cloudland.APM.Microservices.Authentication \
+              /opt/apps/asnaf/Gateway/Cloudland.APM.Microservices.Gateway
+
+            echo "==> Starting services..."
+            systemctl start asnaf-auth.service asnaf-appmanagement.service asnaf-microservice.service
+            systemctl start asnaf-gateway.service
+
+            echo "==> Phase 3: Cleaning staging and pruning unused pool blobs..."
+            rm -rf "$STAGING_DIR" /tmp/asnaf-deploy
+
+            tmp_keep="$(mktemp)"
+            tmp_pool="$(mktemp)"
+            cut -f1 "${MANIFEST_DIR}"/*.tsv | sort -u > "$tmp_keep"
+            (cd "$POOL_DIR" && find . -maxdepth 1 -type f -printf '%f\n' | sort > "$tmp_pool")
+            comm -23 "$tmp_pool" "$tmp_keep" | while IFS= read -r stale_hash; do
+              [ -n "$stale_hash" ] && rm -f "${POOL_DIR}/${stale_hash}"
+            done
+            rm -f "$tmp_keep" "$tmp_pool"
+
+            for attempt in 1 2 3 4 5; do
+              sleep 3
+              all_active=1
+              for svc in "${SERVICES[@]}"; do
+                status=$(systemctl is-active "$svc" || true)
+                if [ "$status" != "active" ]; then
+                  all_active=0
+                fi
+              done
+              if [ "$all_active" -eq 1 ]; then
+                break
+              fi
+            done
+
+            for svc in "${SERVICES[@]}"; do
+              status=$(systemctl is-active "$svc" || true)
+              echo "$svc: $status"
+              if [ "$status" != "active" ]; then
+                journalctl -u "$svc" -n 40 --no-pager
+                exit 1
+              fi
+            done
+          EOF

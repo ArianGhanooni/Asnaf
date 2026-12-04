@@ -17,22 +17,22 @@ using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.IdentityModel.Tokens;
-using Microsoft.OpenApi.Models;
+using Microsoft.OpenApi;
 using Newtonsoft.Json;
 using Raven.DependencyInjection;
 using Scalar.AspNetCore;
 using StackExchange.Redis;
+using Cloudland.APM.Models.Configuration;
 using Cloudland.APM.DataBaseContext;
 using Cloudland.APM.BackgroundTask.Services;
 
+EnvLoader.Load();
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Logging.ClearProviders();
 builder.Logging.AddConsole();
 
-var configuration = new ConfigurationBuilder()
-    .AddJsonFile("appsettings.json", false)
-    .Build();
+var configuration = builder.Configuration;
 
 var jwtSettings = configuration.GetSection("JwtSettings").Get<JwtSettings>();
 var secretKey = Encoding.UTF8.GetBytes(jwtSettings!.SecretKey!);
@@ -83,18 +83,11 @@ builder.Services.AddSwaggerGen(opt =>
         Type = SecuritySchemeType.Http,
         Scheme = "Bearer"
     });
-    opt.AddSecurityRequirement(new OpenApiSecurityRequirement
+    opt.AddSecurityRequirement(document => new OpenApiSecurityRequirement
     {
         {
-            new OpenApiSecurityScheme
-            {
-                Reference = new OpenApiReference
-                {
-                    Id = "Bearer",
-                    Type = ReferenceType.SecurityScheme
-                }
-            },
-            Array.Empty<string>()
+            new OpenApiSecuritySchemeReference("Bearer", document),
+            []
         }
     });
 });
@@ -177,7 +170,7 @@ builder.Services.AddControllers(options =>
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-    options.KnownNetworks.Clear();
+    options.KnownIPNetworks.Clear();
     options.KnownProxies.Clear();
 });
 builder.Services.Configure<JwtSettings>(
@@ -250,5 +243,8 @@ RecurringJob.AddOrUpdate<IReindexJobService>(
         TimeZone = TimeZoneInfo.Utc
     });
 
-var urls = builder.Configuration.GetValue<string>("Urls") ?? "http://localhost:5007";
+var urls = Environment.GetEnvironmentVariable("Urls__BackgroundTask")
+    ?? builder.Configuration.GetValue<string>("Urls:BackgroundTask")
+    ?? builder.Configuration.GetValue<string>("Urls__BackgroundTask")
+    ?? "http://localhost:5007";
 app.Run(urls);

@@ -24,22 +24,28 @@ using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.OData;
 using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.OpenApi.Models;
+using Microsoft.OpenApi;
 using Newtonsoft.Json;
 using Raven.DependencyInjection;
+using Cloudland.APM.Models.Configuration;
 using Scalar.AspNetCore;
 using StackExchange.Redis;
 
+EnvLoader.Load();
 var builder = WebApplication.CreateBuilder(args);
-var configuredUrls = builder.Configuration.GetValue<string>("Urls") ?? "http://localhost:6703";
+var configuredUrls = Environment.GetEnvironmentVariable("Urls__AppManagement")
+    ?? builder.Configuration.GetValue<string>("Urls:AppManagement")
+    ?? builder.Configuration.GetValue<string>("Urls__AppManagement");
+if (string.IsNullOrWhiteSpace(configuredUrls))
+{
+    throw new InvalidOperationException("Urls__AppManagement is required in .env file.");
+}
 builder.WebHost.UseUrls(configuredUrls);
 
 builder.Logging.ClearProviders();
 builder.Logging.AddConsole();
 
-var configuration = new ConfigurationBuilder()
-    .AddJsonFile("appsettings.json", false)
-    .Build();
+var configuration = builder.Configuration;
 
 var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>();
 
@@ -87,17 +93,10 @@ builder.Services.AddSwaggerGen(opt =>
         Type = SecuritySchemeType.Http,
         Scheme = "Bearer"
     });
-    opt.AddSecurityRequirement(new OpenApiSecurityRequirement
+    opt.AddSecurityRequirement(document => new OpenApiSecurityRequirement
     {
         {
-            new OpenApiSecurityScheme
-            {
-                Reference = new OpenApiReference
-                {
-                    Id = "Bearer",
-                    Type = ReferenceType.SecurityScheme
-                }
-            },
+            new OpenApiSecuritySchemeReference("Bearer", document),
             []
         }
     });
@@ -125,6 +124,7 @@ builder.Services.AddAutoMapper(config =>
     config.AddProfile<APMProfiles>();
 });
 builder.Services.AddMemoryCache();
+builder.Services.AddHttpClient();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 builder.Services.AddMediator();
@@ -132,8 +132,9 @@ builder.Services.AddSignalRCore();
 builder.Services.AddMediatR(cfg => cfg.RegisterServicesFromAssembly(Assembly.GetExecutingAssembly()));
 builder.Services.AddDbContext<APMDBContext>();
 builder.Services.AddHttpContextAccessor();
-builder.Services.AddRavenDbDocStore();
-builder.Services.AddRavenDbAsyncSession();
+// builder.Services.AddRavenDbDocStore();
+// builder.Services.AddRavenDbAsyncSession();
+builder.Services.AddScoped<Raven.Client.Documents.Session.IAsyncDocumentSession>(_ => (Raven.Client.Documents.Session.IAsyncDocumentSession)null!);
 
 builder.Services.AddSingleton<IDtoTypeService, DtoTypeService>();
 builder.Services.AddScoped<DbContext, APMDBContext>();
@@ -150,7 +151,6 @@ builder.Services.AddUnitOfWork();
 builder.Services.AddRepository<IRepository<Constant>, Repository<Constant>>();
 builder.Services.AddRepository<IRepository<ConstantRecursive>, Repository<ConstantRecursive>>();
 builder.Services.AddRepository<IRepository<UserConstantPermission>, Repository<UserConstantPermission>>();
-builder.Services.AddRepository<IRepository<Calendar>, Repository<Calendar>>();
 
 builder.Services.AddTransient(typeof(IPipelineBehavior<,>), typeof(LoggingBehavior<,>));
 
@@ -202,7 +202,7 @@ builder.Services.AddControllers(options =>
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-    options.KnownNetworks.Clear();
+    options.KnownIPNetworks.Clear();
     options.KnownProxies.Clear();
 });
 

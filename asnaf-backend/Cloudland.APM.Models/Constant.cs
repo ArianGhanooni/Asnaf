@@ -21,7 +21,7 @@ public class Constant : BaseModel<Guid>
     [MaxLength(100)] public string? Icon { get; set; }
     [MaxLength(100)] public string? Color { get; set; }
 
-    [MaxLength(4000)] public string? JsonData { get; set; }
+    [MaxLength(int.MaxValue)] public string? JsonData { get; set; }
     
     public bool ChildMustBeShow { get; set; } = true;
 

@@ -7,7 +7,7 @@ using Cloudland.APM.Microservices.AppManagement.CQRS.Handlers.Base;
 using Cloudland.APM.Microservices.AppManagement.Extensions;
 using MediatR;
 using Microsoft.Extensions.Caching.Distributed;
-using Nest;
+using Elastic.Clients.Elasticsearch;
 using Raven.Client.Documents.Session;
 
 namespace Cloudland.APM.Microservices.AppManagement.CQRS.Handlers.Constant.Command;
@@ -17,7 +17,7 @@ public sealed class UpdateConstantCommandHandler(
     EntityFrameworkCore.Repository.Interfaces.IRepository<Cloudland.APM.Models.Constant> repository,
     IMapper mapper,
     IPublishEndpoint publishEndpoint,
-    IElasticClient elasticClient,
+    ElasticsearchClient elasticClient,
     IDistributedCache distributedCache,
     IHttpContextAccessor httpContextAccessor,
     IAsyncDocumentSession dbSession)
@@ -25,15 +25,29 @@ public sealed class UpdateConstantCommandHandler(
             distributedCache, httpContextAccessor, dbSession),
         IRequestHandler<UpdateConstantCommand, ConstantDTO>
 {
+    private Guid GetCurrentUserId()
+    {
+        var user = _httpContextAccessor.HttpContext?.User;
+        if (user != null)
+        {
+            var val = user.FindFirst("userId")?.Value 
+                   ?? user.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
+                   ?? user.FindFirst("sub")?.Value;
+            if (!string.IsNullOrEmpty(val) && Guid.TryParse(val, out var parsed))
+                return parsed;
+        }
+        return Guid.Empty;
+    }
+
     public async Task<ConstantDTO> Handle(UpdateConstantCommand request, CancellationToken cancellationToken)
     {
         var query = _repository.SingleResultQuery().AndFilter(item => item.Id == request.constant.Id);
 
         var founded = await _repository.SingleOrDefaultAsync(query, cancellationToken);
 
-
+        var currentUserId = GetCurrentUserId();
         founded.LastModifiedAt = DateTime.Now;
-        founded.LastModifiedUser = new Guid(_httpContextAccessor.HttpContext!.User.Claims.ToList()[10].Value);
+        founded.LastModifiedUser = currentUserId;
         founded.title = request.constant.title;
         founded.Icon = request.constant.Icon;
         founded.Color = request.constant.Color;
@@ -71,7 +85,7 @@ public sealed class UpdateConstantCommandHandler(
                 relatedConstant.Disabled = founded.Disabled;
                 relatedConstant.hidden = founded.hidden;
                 relatedConstant.LastModifiedAt = DateTime.Now;
-                relatedConstant.LastModifiedUser = new Guid(_httpContextAccessor.HttpContext!.User.Claims.ToList()[10].Value);
+                relatedConstant.LastModifiedUser = currentUserId;
                 _repository.Update(relatedConstant);
             }
         }
@@ -83,10 +97,11 @@ public sealed class UpdateConstantCommandHandler(
         try
         {
             var constantDto = _mapper.Map<ConstantDTO>(constant);
-            await _elasticClient.IndexAsync(constantDto, i => i
-                .Index(ElasticsearchIndexNames.Constant)
-                .Id(constantDto.Id)
-            , cancellationToken);
+            await _elasticClient.IndexAsync(
+                constantDto,
+                ElasticsearchIndexNames.Constant,
+                constantDto.Id.ToString(),
+                cancellationToken);
         }
         catch
         {

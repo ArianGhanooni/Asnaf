@@ -5,7 +5,7 @@ import { useUnitsStore } from 'src/stores/units';
 import { useSessionStore } from 'src/stores/session';
 import type { Mission, MissionCompletionReport } from 'src/types/asnaf';
 import { fa } from 'src/utils/fa';
-import emblem from 'src/assets/emblem.png';
+import logoLight from 'src/assets/logo-light.png';
 import {
   X,
   Printer,
@@ -71,9 +71,7 @@ watch(
         `پیرو مأموریت کد ${m.id}، بازرسی میدانی در تاریخ فوق از واحد صنفی «${m.targetUnit || m.place}» واقع در ${m.place} به عمل آمد. وضعیت پروانه کسب، تطبیق نرخ‌نامه مصوب و ضوابط صنفی بررسی گردید.`;
       actionTaken.value =
         m.completionReport?.actionTaken ||
-        (m.source === 'simba_complaint'
-          ? `رسیدگی کامل به موضوع شکایت سامانه سیمبا (کد رهگیری ${m.simbaCode || '—'}) انجام پذیرفته و تذکرات لازم جهت رفع ابهام و رضایت شاکی ابلاغ گردید.`
-          : 'بررسی ضوابط انتظامی و صنفی انجام شد و وضعیت واحد جهت ثبت نهایی در پرونده الکترونیک به اتحادیه ارسال می‌گردد.');
+        'بررسی ضوابط انتظامی و صنفی انجام شد و وضعیت واحد جهت ثبت نهایی در پرونده الکترونیک به اتحادیه ارسال می‌گردد.';
       notes.value =
         m.completionReport?.notes ||
         m.notes ||
@@ -281,7 +279,7 @@ function handlePrint(): void {
               </div>
 
               <div class="sheet-emblem">
-                <img :src="emblem" alt="نشان اتاق اصناف" class="emblem-img" />
+                <img :src="logoLight" alt="نشان اتاق اصناف" class="emblem-img" />
               </div>
 
               <div class="sheet-meta-left">
@@ -332,7 +330,6 @@ function handlePrint(): void {
 
               <p class="paragraph">
                 علی‌هذا مراتب جهت درج در سامانه جامع نظارت، پایان فرایند مأموریت و انعکاس نتیجه به مراجع ذی‌ربط
-                ${mission?.simbaCode ? `(از جمله بازخورد سیستمی به درگاه شکایات سیمبا با کد رهگیری <strong>${mission.simbaCode}</strong>)` : ''}
                 تقدیم می‌گردد.
               </p>
             </div>

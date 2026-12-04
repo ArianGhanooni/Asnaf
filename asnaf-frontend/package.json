@@ -9,13 +9,19 @@
   "scripts": {
     "dev": "quasar dev",
     "build": "quasar build",
+    "build:android": "quasar build -m capacitor -T android --debug",
     "typecheck": "vue-tsc --noEmit",
     "postinstall": "quasar prepare --silent"
   },
   "dependencies": {
+    "@capacitor/core": "^8.6.2",
+    "@capacitor/geolocation": "^8.2.5",
+    "@exceptionless/browser": "^3.2.1",
+    "@neshan-maps-platform/ol": "^1.0.5",
+    "@neshan-maps-platform/vue3-openlayers": "^2.0.1",
     "@quasar/extras": "^2.1.0",
     "apexcharts": "^8.5.0",
-    "leaflet": "^1.9.4",
+    "axios": "^1.21.0",
     "lucide-vue-next": "^0.577.0",
     "pinia": "^4.0.2",
     "quasar": "^2.35.2",
@@ -25,7 +31,6 @@
   },
   "devDependencies": {
     "@quasar/app-vite": "^3.10.3",
-    "@types/leaflet": "^1.9.22",
     "@types/node": "^22.19.11",
     "autoprefixer": "^10.4.27",
     "postcss": "^8.5.8",

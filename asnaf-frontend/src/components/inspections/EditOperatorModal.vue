@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { ref, watch, computed } from 'vue';
+import { ref, watch, computed, nextTick } from 'vue';
 import type { Unit, OperatorFiveFields } from 'src/types/asnaf';
 import { useUnitsStore } from 'src/stores/units';
 import { useSessionStore } from 'src/stores/session';
 import { useQuasar } from 'quasar';
-import { fa } from 'src/utils/fa';
-import { UserCheck, Save, X } from 'lucide-vue-next';
+import { UserCheck, Save, X, Store, Building2, MapPin, AlertCircle } from 'lucide-vue-next';
 
 const props = defineProps<{
   modelValue: boolean;
@@ -21,7 +20,12 @@ const $q = useQuasar();
 const unitsStore = useUnitsStore();
 const sessionStore = useSessionStore();
 
-// ۵ قلم داده مجاز مطابق بخش ۶.ج و ۵ سند مرجع
+const dialogRef = ref<HTMLDialogElement | null>(null);
+const firstNameInputRef = ref<HTMLInputElement | null>(null);
+const lastNameInputRef = ref<HTMLInputElement | null>(null);
+const nationalIdInputRef = ref<HTMLInputElement | null>(null);
+const mobileInputRef = ref<HTMLInputElement | null>(null);
+
 const form = ref<OperatorFiveFields>({
   firstName: '',
   lastName: '',
@@ -30,14 +34,32 @@ const form = ref<OperatorFiveFields>({
   mobile: '',
 });
 
+const touched = ref({
+  firstName: false,
+  lastName: false,
+  nationalId: false,
+  mobile: false,
+});
+
+const errors = ref({
+  firstName: '',
+  lastName: '',
+  nationalId: '',
+  mobile: '',
+});
+
 const isSubmitting = ref(false);
+
+function resetValidation(): void {
+  touched.value = { firstName: false, lastName: false, nationalId: false, mobile: false };
+  errors.value = { firstName: '', lastName: '', nationalId: '', mobile: '' };
+}
 
 watch(
   () => props.unit,
   (u) => {
     if (u) {
-      // تجزیه نام و نام خانوادگی متصدی
-      const parts = u.operator.trim().split(' ');
+      const parts = u.operator.trim().split(' ').filter(Boolean);
       const fName = parts.length > 1 ? parts.slice(0, -1).join(' ') : parts[0] ?? '';
       const lName = parts.length > 1 ? parts[parts.length - 1] ?? '' : '';
 
@@ -45,26 +67,68 @@ watch(
         firstName: fName,
         lastName: lName,
         nationalId: u.nationalId || '',
-        birthDate: u.birthDate || '۱۳۶۵/۰۴/۱۵',
+        birthDate: u.birthDate || '',
         mobile: u.mobile || '',
       };
+      resetValidation();
     }
   },
-  { immediate: true }
+  { immediate: true },
 );
 
-// اعتبارسنجی کد ملی ایران
-function isValidNationalId(val: string): boolean | string {
-  if (!val) return 'کد ملی الزامی است';
-  if (!/^\d{10}$/.test(val)) return 'کد ملی باید دقیقاً ۱۰ رقم عددی باشد';
-  return true;
+watch(
+  () => props.modelValue,
+  async (open) => {
+    await nextTick();
+    const dlg = dialogRef.value;
+    if (!dlg) return;
+    if (open) {
+      if (!dlg.open) {
+        dlg.showModal();
+      }
+      resetValidation();
+    } else if (dlg.open) {
+      dlg.close();
+    }
+  },
+  { immediate: true },
+);
+
+function handleDialogClose(): void {
+  if (props.modelValue) {
+    emit('update:modelValue', false);
+  }
 }
 
-// اعتبارسنجی شماره همراه
-function isValidMobile(val: string): boolean | string {
-  if (!val) return 'شماره همراه الزامی است';
-  if (!/^09\d{9}$/.test(val)) return 'شماره همراه باید ۱۱ رقم و با ۰۹ آغاز شود';
-  return true;
+function validateField(field: keyof typeof errors.value): string {
+  if (field === 'firstName') {
+    return form.value.firstName.trim() ? '' : 'وارد کردن نام متصدی الزامی است.';
+  }
+  if (field === 'lastName') {
+    return form.value.lastName.trim() ? '' : 'وارد کردن نام خانوادگی متصدی الزامی است.';
+  }
+  if (field === 'nationalId') {
+    const trimmed = form.value.nationalId.trim();
+    if (!trimmed) return '';
+    return /^\d{10}$/.test(trimmed) ? '' : 'کد ملی در صورت ورود باید دقیقاً ۱۰ رقم عددی باشد.';
+  }
+  if (field === 'mobile') {
+    const trimmed = form.value.mobile.trim();
+    if (!trimmed) return 'شماره تلفن همراه الزامی است.';
+    return /^09\d{9}$/.test(trimmed) ? '' : 'شماره همراه باید ۱۱ رقم و با ۰۹ آغاز شود.';
+  }
+  return '';
+}
+
+function handleBlur(field: keyof typeof errors.value): void {
+  touched.value[field] = true;
+  errors.value[field] = validateField(field);
+}
+
+function handleInput(field: keyof typeof errors.value): void {
+  if (errors.value[field]) {
+    errors.value[field] = validateField(field);
+  }
 }
 
 const hasChanged = computed(() => {
@@ -74,23 +138,36 @@ const hasChanged = computed(() => {
     currentFull !== props.unit.operator ||
     form.value.nationalId !== props.unit.nationalId ||
     form.value.mobile !== props.unit.mobile ||
-    form.value.birthDate !== (props.unit.birthDate || '۱۳۶۵/۰۴/۱۵')
+    form.value.birthDate !== (props.unit.birthDate || '')
   );
 });
 
+function closeModal(): void {
+  emit('update:modelValue', false);
+}
+
 function handleSave(): void {
-  if (!props.unit) return;
+  if (!props.unit || isSubmitting.value) return;
 
-  const validNational = isValidNationalId(form.value.nationalId);
-  const validMobile = isValidMobile(form.value.mobile);
+  const order: Array<{ key: keyof typeof errors.value; el: HTMLInputElement | null }> = [
+    { key: 'firstName', el: firstNameInputRef.value },
+    { key: 'lastName', el: lastNameInputRef.value },
+    { key: 'nationalId', el: nationalIdInputRef.value },
+    { key: 'mobile', el: mobileInputRef.value },
+  ];
 
-  if (validNational !== true) {
-    $q.notify({ type: 'warning', message: String(validNational), position: 'top' });
-    return;
+  let firstInvalidEl: HTMLInputElement | null = null;
+  for (const item of order) {
+    touched.value[item.key] = true;
+    const msg = validateField(item.key);
+    errors.value[item.key] = msg;
+    if (msg && !firstInvalidEl) {
+      firstInvalidEl = item.el;
+    }
   }
 
-  if (validMobile !== true) {
-    $q.notify({ type: 'warning', message: String(validMobile), position: 'top' });
+  if (firstInvalidEl) {
+    firstInvalidEl.focus();
     return;
   }
 
@@ -118,169 +195,248 @@ function handleSave(): void {
 </script>
 
 <template>
-  <q-dialog
-    :model-value="modelValue"
-    persistent
-    transition-show="scale"
-    transition-hide="scale"
-    @update:model-value="emit('update:modelValue', $event)"
+  <dialog
+    ref="dialogRef"
+    class="edit-operator-dialog"
+    dir="rtl"
+    closedby="closerequest"
+    aria-labelledby="edit-operator-title"
+    data-testid="edit-operator-modal"
+    @close="handleDialogClose"
   >
-    <q-card class="edit-operator-card" dir="rtl" data-testid="edit-operator-modal">
-      <!-- Modal Header -->
-      <q-card-section class="modal-header">
+    <div class="dialog-shell">
+      <header class="modal-header">
         <div class="header-content">
-          <div class="header-icon-wrap">
+          <div class="header-icon-wrap" aria-hidden="true">
             <UserCheck class="header-icon" />
           </div>
-          <div>
-            <h3 class="header-title">ویرایش مشخصات متصدی</h3>
-          </div>
+          <h1 id="edit-operator-title" class="header-title">ویرایش مشخصات متصدی</h1>
         </div>
         <button
           type="button"
           class="btn-close"
-          @click="emit('update:modelValue', false)"
           aria-label="بستن"
+          @click="closeModal"
         >
           <X class="icon-sm" />
         </button>
-      </q-card-section>
+      </header>
 
-      <q-separator />
-
-      <!-- Modal Body -->
-      <q-card-section class="modal-body">
-        <!-- مشخصات قفل واحد صنفی -->
-        <div v-if="unit" class="locked-info-box">
+      <div class="modal-body">
+        <section v-if="unit" class="locked-info-box" aria-label="اطلاعات واحد صنفی">
           <div class="locked-item">
-            <span class="locked-label">نام تابلو:</span>
+            <span class="locked-label">
+              <Store class="locked-icon" aria-hidden="true" />
+              نام تابلو:
+            </span>
             <span class="locked-val">{{ unit.name }}</span>
           </div>
           <div class="locked-item">
-            <span class="locked-label">اتحادیه:</span>
+            <span class="locked-label">
+              <Building2 class="locked-icon" aria-hidden="true" />
+              اتحادیه:
+            </span>
             <span class="locked-val">{{ unit.union }}</span>
           </div>
           <div class="locked-item">
-            <span class="locked-label">نشانی:</span>
+            <span class="locked-label">
+              <MapPin class="locked-icon" aria-hidden="true" />
+              نشانی:
+            </span>
             <span class="locked-val">{{ unit.address }}</span>
           </div>
-        </div>
+        </section>
 
-        <form @submit.prevent="handleSave" class="fields-grid">
-          <!-- ۱. نام -->
+        <form class="operator-form" novalidate @submit.prevent="handleSave">
           <div class="form-group">
-            <label class="form-label" for="op-fname">۱. نام متصدی:</label>
+            <label class="form-label" for="op-fname">
+              نام متصدی <span class="req-mark" aria-hidden="true">*</span>
+            </label>
             <input
               id="op-fname"
+              ref="firstNameInputRef"
               v-model="form.firstName"
+              name="firstName"
               type="text"
+              autocomplete="given-name"
+              enterkeyhint="next"
+              autofocus
               required
               class="form-input"
+              :aria-invalid="errors.firstName ? 'true' : undefined"
+              :aria-describedby="errors.firstName ? 'op-fname-err' : undefined"
               data-testid="input-operator-firstname"
+              @blur="handleBlur('firstName')"
+              @input="handleInput('firstName')"
             />
+            <p v-if="errors.firstName" id="op-fname-err" class="field-error" role="alert">
+              <AlertCircle class="err-icon" aria-hidden="true" />
+              <span>{{ errors.firstName }}</span>
+            </p>
           </div>
 
-          <!-- ۲. نام خانوادگی -->
           <div class="form-group">
-            <label class="form-label" for="op-lname">۲. نام خانوادگی:</label>
+            <label class="form-label" for="op-lname">
+              نام خانوادگی <span class="req-mark" aria-hidden="true">*</span>
+            </label>
             <input
               id="op-lname"
+              ref="lastNameInputRef"
               v-model="form.lastName"
+              name="lastName"
               type="text"
+              autocomplete="family-name"
+              enterkeyhint="next"
               required
               class="form-input"
+              :aria-invalid="errors.lastName ? 'true' : undefined"
+              :aria-describedby="errors.lastName ? 'op-lname-err' : undefined"
               data-testid="input-operator-lastname"
+              @blur="handleBlur('lastName')"
+              @input="handleInput('lastName')"
             />
+            <p v-if="errors.lastName" id="op-lname-err" class="field-error" role="alert">
+              <AlertCircle class="err-icon" aria-hidden="true" />
+              <span>{{ errors.lastName }}</span>
+            </p>
           </div>
 
-          <!-- ۳. کد ملی -->
           <div class="form-group">
-            <label class="form-label" for="op-national">۳. کد ملی (۱۰ رقم):</label>
+            <label class="form-label" for="op-national">کد ملی</label>
             <input
               id="op-national"
+              ref="nationalIdInputRef"
               v-model="form.nationalId"
+              name="nationalId"
               type="text"
+              inputmode="numeric"
+              pattern="\d{10}"
               maxlength="10"
-              required
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              enterkeyhint="next"
               class="form-input ltr-input"
+              :aria-invalid="errors.nationalId ? 'true' : undefined"
+              aria-describedby="op-national-help"
               data-testid="input-operator-nationalid"
+              @blur="handleBlur('nationalId')"
+              @input="handleInput('nationalId')"
             />
+            <p
+              id="op-national-help"
+              :class="errors.nationalId ? 'field-error' : 'field-hint'"
+              :role="errors.nationalId ? 'alert' : undefined"
+            >
+              <AlertCircle v-if="errors.nationalId" class="err-icon" aria-hidden="true" />
+              <span>{{ errors.nationalId || 'اختیاری — در صورت ورود دقیقاً ۱۰ رقم عددی باشد.' }}</span>
+            </p>
           </div>
 
-          <!-- ۴. تاریخ تولد -->
           <div class="form-group">
-            <label class="form-label" for="op-bdate">۴. تاریخ تولد (شمسی):</label>
-            <input
-              id="op-bdate"
-              v-model="form.birthDate"
-              type="text"
-              class="form-input ltr-input"
-              data-testid="input-operator-birthdate"
-            />
-          </div>
-
-          <!-- ۵. شماره تلفن همراه -->
-          <div class="form-group full-width">
-            <label class="form-label" for="op-mobile">۵. شماره تلفن همراه (پیامک به این شماره ارسال خواهد شد):</label>
+            <label class="form-label" for="op-mobile">
+              شماره تلفن همراه <span class="req-mark" aria-hidden="true">*</span>
+            </label>
             <input
               id="op-mobile"
+              ref="mobileInputRef"
               v-model="form.mobile"
+              name="mobile"
               type="tel"
+              inputmode="numeric"
+              autocomplete="tel"
+              pattern="09\d{9}"
               maxlength="11"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              enterkeyhint="done"
               required
               class="form-input ltr-input"
+              :aria-invalid="errors.mobile ? 'true' : undefined"
+              aria-describedby="op-mobile-help"
               data-testid="input-operator-mobile"
+              @blur="handleBlur('mobile')"
+              @input="handleInput('mobile')"
             />
+            <p
+              id="op-mobile-help"
+              :class="errors.mobile ? 'field-error' : 'field-hint'"
+              :role="errors.mobile ? 'alert' : undefined"
+            >
+              <AlertCircle v-if="errors.mobile" class="err-icon" aria-hidden="true" />
+              <span>{{ errors.mobile || '۱۱ رقم با ۰۹ (پیامک ابلاغ به این شماره ارسال می‌شود).' }}</span>
+            </p>
           </div>
+
+          <footer class="modal-footer">
+            <button
+              type="button"
+              class="btn-cancel"
+              @click="closeModal"
+            >
+              انصراف
+            </button>
+            <button
+              type="submit"
+              class="btn-save"
+              :disabled="isSubmitting"
+              data-testid="btn-save-operator-mutation"
+            >
+              <Save class="icon-sm" aria-hidden="true" />
+              <span>{{ isSubmitting ? 'در حال ثبت...' : hasChanged ? 'ذخیره تغییرات' : 'تأیید و ذخیره' }}</span>
+            </button>
+          </footer>
         </form>
-      </q-card-section>
-
-      <q-separator />
-
-      <!-- Modal Footer -->
-      <q-card-actions class="modal-footer">
-        <div class="footer-actions">
-          <button
-            type="button"
-            class="btn-cancel"
-            @click="emit('update:modelValue', false)"
-          >
-            انصراف
-          </button>
-          <button
-            type="button"
-            class="btn-save"
-            :disabled="isSubmitting || !hasChanged"
-            @click="handleSave"
-            data-testid="btn-save-operator-mutation"
-          >
-            <Save class="icon-sm" />
-            <span>{{ isSubmitting ? 'در حال ثبت...' : 'ذخیره تغییرات' }}</span>
-          </button>
-        </div>
-      </q-card-actions>
-    </q-card>
-  </q-dialog>
+      </div>
+    </div>
+  </dialog>
 </template>
 
 <style scoped lang="scss">
-.edit-operator-card {
-  width: 100%;
-  max-width: 36rem;
+.edit-operator-dialog {
+  padding: 0;
+  border: 1px solid var(--border, #e2e8f0);
   border-radius: var(--radius-xl, 1rem);
-  background-color: var(--card);
-  color: var(--card-foreground);
-  box-shadow: 0 20px 45px rgba(0, 0, 0, 0.25);
-  border: 1px solid var(--border);
+  background-color: var(--card, #ffffff);
+  color: var(--card-foreground, #0f172a);
+  box-shadow: 0 24px 50px -12px rgba(15, 23, 42, 0.35);
+  width: min(34rem, calc(100vw - 2rem));
+  max-height: min(90dvh, 46rem);
+  margin: auto;
   overflow: hidden;
+}
+
+.edit-operator-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.edit-operator-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+.edit-operator-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background-color: rgba(15, 23, 42, 0.58);
+  backdrop-filter: blur(4px);
+}
+
+.dialog-shell {
+  display: flex;
+  flex-direction: column;
+  max-height: min(90dvh, 46rem);
 }
 
 .modal-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 0.75rem;
   padding: 1rem 1.25rem;
-  background-color: var(--muted);
+  background-color: var(--secondary, #f8fafc);
+  border-block-end: 1px solid var(--border, #e2e8f0);
 }
 
 .header-content {
@@ -294,177 +450,238 @@ function handleSave(): void {
   place-items: center;
   width: 2.5rem;
   height: 2.5rem;
-  border-radius: 0.5rem;
-  background-color: oklch(from var(--primary) l c h / 12%);
-  color: var(--primary);
+  border-radius: 0.625rem;
+  background-color: rgba(37, 99, 235, 0.12);
+  color: var(--primary, #2563eb);
+  flex-shrink: 0;
 }
 
 .header-icon {
-  width: 1.35rem;
-  height: 1.35rem;
+  width: 1.25rem;
+  height: 1.25rem;
 }
 
 .header-title {
   margin: 0;
-  font-size: 1.05rem;
+  font-size: 1.0625rem;
+  line-height: 1.4;
   font-weight: 700;
-  color: var(--foreground);
+  color: var(--foreground, #0f172a);
 }
 
 .btn-close {
   display: grid;
   place-items: center;
-  background: none;
+  min-width: 48px;
+  min-height: 48px;
+  margin: -0.5rem;
+  background: transparent;
   border: none;
-  padding: 0.35rem;
-  border-radius: 0.375rem;
-  color: var(--muted-foreground);
+  border-radius: 0.5rem;
+  color: var(--muted-foreground, #64748b);
   cursor: pointer;
-  transition: all 0.15s ease;
 
   &:hover {
-    background-color: oklch(from var(--foreground) l c h / 10%);
-    color: var(--foreground);
+    background-color: rgba(15, 23, 42, 0.06);
+    color: var(--foreground, #0f172a);
+  }
+
+  &:focus-visible {
+    outline: 3px solid var(--primary, #2563eb);
+    outline-offset: 2px;
   }
 }
 
 .modal-body {
+  padding: 1.25rem;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 1rem;
-  padding: 1.25rem;
+  gap: 1.25rem;
 }
 
-.fields-grid {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 0.875rem;
+.locked-info-box {
+  background-color: var(--secondary, #f8fafc);
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 0.75rem;
+  padding: 0.875rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
 
-  @media (max-width: 640px) {
-    grid-template-columns: 1fr;
-  }
+.locked-item {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: baseline;
+  gap: 0.625rem;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.locked-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  color: var(--muted-foreground, #64748b);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.locked-icon {
+  width: 0.95rem;
+  height: 0.95rem;
+}
+
+.locked-val {
+  color: var(--foreground, #0f172a);
+  font-weight: 600;
+}
+
+.operator-form {
+  display: flex;
+  flex-direction: column;
 }
 
 .form-group {
   display: flex;
   flex-direction: column;
-  gap: 0.35rem;
-
-  &.full-width {
-    grid-column: 1 / -1;
-  }
+  gap: 0.375rem;
+  margin-block-end: 1.25rem;
 }
 
 .form-label {
-  font-size: 0.8125rem;
+  font-size: 0.9375rem;
+  line-height: 1.4;
   font-weight: 600;
-  color: var(--foreground);
+  color: var(--foreground, #1e293b);
+  padding-block: 4px;
+}
+
+.req-mark {
+  color: #dc2626;
 }
 
 .form-input {
   width: 100%;
-  padding: 0.55rem 0.75rem;
-  border-radius: var(--radius-md, 0.375rem);
-  border: 1px solid var(--border);
-  background-color: var(--background);
-  color: var(--foreground);
-  font-family: inherit;
-  font-size: 0.875rem;
-  transition: all 0.15s ease;
+  min-height: 48px;
+  padding: 0.625rem 0.875rem;
+  font: inherit;
+  font-size: max(1rem, 1em);
+  line-height: 1.5;
+  color: var(--foreground, #0f172a);
+  background-color: var(--card, #ffffff);
+  border: 1.5px solid #767676;
+  border-radius: 0.625rem;
+  box-sizing: border-box;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 
-  &:focus {
-    outline: none;
-    border-color: var(--primary);
-    box-shadow: 0 0 0 2px oklch(from var(--primary) l c h / 20%);
+  &:focus-visible {
+    outline: 3px solid var(--primary, #2563eb);
+    outline-offset: 2px;
+    border-color: var(--primary, #2563eb);
   }
 
-  &.ltr-input {
-    direction: ltr;
-    text-align: left;
-    font-family: 'Vazirmatn', inherit, sans-serif;
+  &[aria-invalid='true'],
+  &:user-invalid {
+    border-color: #dc2626;
   }
 }
 
-.locked-info-box {
-  display: flex;
-  flex-direction: column;
-  gap: 0.35rem;
-  background-color: var(--muted);
-  padding: 0.75rem;
-  border-radius: var(--radius-md, 0.375rem);
-  border: 1px dashed var(--border);
+.ltr-input {
+  direction: ltr;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
 }
 
-.locked-item {
-  display: flex;
-  justify-content: space-between;
-  font-size: 0.75rem;
+.field-hint {
+  margin: 0;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  color: var(--muted-foreground, #64748b);
+}
 
-  .locked-label {
-    color: var(--muted-foreground);
-  }
-  .locked-val {
-    font-weight: 600;
-    color: var(--foreground);
-  }
+.field-error {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  font-weight: 600;
+  color: #dc2626;
+}
+
+.err-icon {
+  width: 0.95rem;
+  height: 0.95rem;
+  flex-shrink: 0;
 }
 
 .modal-footer {
   display: flex;
-  align-items: center;
+  flex-wrap: wrap;
   justify-content: flex-end;
-  padding: 1rem 1.25rem;
-  background-color: var(--muted);
+  gap: 0.75rem;
+  padding-block-start: 0.75rem;
+  border-block-start: 1px solid var(--border, #e2e8f0);
 }
 
-.footer-actions {
-  display: flex;
+.btn-cancel,
+.btn-save {
+  display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 0.5rem;
+  min-height: 48px;
+  padding: 0.625rem 1.25rem;
+  border-radius: 0.625rem;
+  font: inherit;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  cursor: pointer;
+
+  &:focus-visible {
+    outline: 3px solid var(--primary, #2563eb);
+    outline-offset: 2px;
+  }
 }
 
 .btn-cancel {
-  padding: 0.5rem 1rem;
-  border-radius: var(--radius-md, 0.375rem);
-  border: 1px solid var(--border);
-  background: var(--card);
-  color: var(--foreground);
-  font-size: 0.8125rem;
-  font-weight: 500;
-  cursor: pointer;
-  transition: all 0.15s ease;
+  background-color: var(--secondary, #f1f5f9);
+  color: var(--foreground, #334155);
+  border: 1px solid var(--border, #cbd5e1);
 
   &:hover {
-    background-color: var(--muted);
+    background-color: #e2e8f0;
   }
 }
 
 .btn-save {
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
-  padding: 0.5rem 1.25rem;
-  border-radius: var(--radius-md, 0.375rem);
-  border: none;
-  background-color: #16a34a; /* دکمه سبز مطابق سند */
+  background-color: #16a34a;
   color: #ffffff;
-  font-size: 0.8125rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: opacity 0.15s ease;
+  border: none;
 
   &:hover:not(:disabled) {
-    opacity: 0.9;
+    background-color: #15803d;
   }
 
   &:disabled {
-    opacity: 0.5;
+    opacity: 0.65;
     cursor: not-allowed;
   }
 }
 
 .icon-sm {
-  width: 1rem;
-  height: 1rem;
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+@media (pointer: coarse) {
+  .form-input,
+  .btn-cancel,
+  .btn-save {
+    min-height: 52px;
+  }
 }
 </style>

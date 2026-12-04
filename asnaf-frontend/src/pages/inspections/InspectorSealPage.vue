@@ -6,8 +6,14 @@ import { useUnitsStore } from 'src/stores/units';
 import { useSessionStore } from 'src/stores/session';
 import type { Unit } from 'src/types/asnaf';
 import { fa } from 'src/utils/fa';
-import AhvazInspectionHeatmap from 'src/components/inspections/AhvazInspectionHeatmap.vue';
+import NeshanHeatmapMap from 'src/components/map/NeshanHeatmapMap.vue';
 import EditOperatorModal from 'src/components/inspections/EditOperatorModal.vue';
+import NavigationChooserDialog from 'src/components/common/NavigationChooserDialog.vue';
+import RiskPill from 'src/components/gov/RiskPill.vue';
+import NonCoopBanner from 'src/components/gov/NonCoopBanner.vue';
+import ShopRiskDetailDialog from 'src/components/missions/ShopRiskDetailDialog.vue';
+import { sortByRiskDesc } from 'src/utils/fuzzyRiskEngine';
+import { extractRealCoords } from 'src/components/map/olHelpers';
 import {
   Search,
   Calendar,
@@ -16,6 +22,7 @@ import {
   Lock,
   Building2,
   MapPin,
+  Navigation,
   Phone,
   User,
   ShieldAlert,
@@ -30,7 +37,7 @@ const sessionStore = useSessionStore();
 
 const isStaff = computed(() => {
   const role = sessionStore.session?.role;
-  return role === 'general' || role === 'union' || role === 'admin';
+  return role === 'admin' || role === 'bossRoom' || role === 'roomInspector';
 });
 
 const searchQuery = ref('');
@@ -48,11 +55,39 @@ watch(
 // Modal states
 const showEditModal = ref(false);
 const activeUnitForEdit = ref<Unit | null>(null);
+const showRiskDetailDialog = ref(false);
+const riskDetailUnit = ref<Unit | null>(null);
+
+function openRiskDetail(u: Unit): void {
+  riskDetailUnit.value = u;
+  showRiskDetailDialog.value = true;
+}
 
 // واحدهای در مرحله اقدام به پلمپ (دستور پلمپ صادره از اتاق اصناف)
+const userRole = computed(() => sessionStore.session?.role || 'general');
+const userName = computed(() => sessionStore.session?.name || '');
+
+const userStageMissions = computed(() => {
+  const allMissions = unitsStore.missions;
+  if (userRole.value === 'inspector') {
+    const cur = userName.value;
+    return allMissions.filter(
+      (m) =>
+        m.inspector === cur ||
+        cur.includes(m.inspector) ||
+        m.inspector.includes(cur)
+    );
+  }
+  return allMissions;
+});
+
 const sealUnits = computed<Unit[]>(() => {
-  const isUnion = sessionStore.session?.role === 'union';
+  const role = sessionStore.session?.role;
+  const isUnion = role === 'union';
+  const isRoomInspector = role === 'roomInspector' || role === 'inspector';
   const userOrg = sessionStore.session?.org || '';
+  const curName = userName.value.trim();
+
   return unitsStore.units
     .filter(
       (u) =>
@@ -61,22 +96,57 @@ const sealUnits = computed<Unit[]>(() => {
         u.status === 'seal_requested'
     )
     .filter((u) => {
+      if (isRoomInspector && curName) {
+        const assignedMissions = unitsStore.missions.filter(
+          (m) =>
+            m.shopId &&
+            (m.inspector === curName || curName.includes(m.inspector) || m.inspector.includes(curName)),
+        );
+        if (assignedMissions.length > 0) {
+          return assignedMissions.some((m) => m.shopId === u.backendId);
+        }
+      }
       if (!isUnion || !userOrg) return true;
       return u.union.includes(userOrg) || userOrg.includes(u.union) || u.union.includes('نانوایان');
     });
 });
 
+function handleVacateUnit(u: Unit): void {
+  $q.dialog({
+    title: 'تأیید تخلیه واحد صنفی',
+    message: `آیا تخلیه کامل واحد صنفی «${u.name}» از محل کسب تأیید می‌شود؟ با ثبت این مورد، پرونده به وضعیت «تخلیه واحد صنفی» تغییر یافته و از لیست پلمپ خارج می‌شود.`,
+    prompt: {
+      model: '',
+      type: 'text',
+      label: 'توضیحات بازرس (اختیاری)',
+    },
+    cancel: { label: 'انصراف', flat: true, color: 'grey-7' },
+    ok: { label: 'تأیید و ثبت تخلیه', color: 'deep-orange', unelevated: true },
+    persistent: true,
+  }).onOk((notes: string) => {
+    const user = sessionStore.session?.name || 'بازرس اتاق اصناف';
+    unitsStore.vacateUnit(u.id, notes || '', user);
+    $q.notify({
+      type: 'info',
+      message: `تخلیه واحد صنفی «${u.name}» با موفقیت ثبت و از لیست پلمپ خارج شد.`,
+      position: 'top',
+    });
+  });
+}
+
 const filteredUnits = computed<Unit[]>(() => {
   const q = searchQuery.value.trim().toLowerCase();
-  if (!q) return sealUnits.value;
-  return sealUnits.value.filter(
-    (u) =>
-      u.name.toLowerCase().includes(q) ||
-      u.operator.toLowerCase().includes(q) ||
-      u.union.toLowerCase().includes(q) ||
-      u.address.toLowerCase().includes(q) ||
-      u.nationalId.includes(q)
-  );
+  const base = !q
+    ? sealUnits.value
+    : sealUnits.value.filter(
+        (u) =>
+          u.name.toLowerCase().includes(q) ||
+          u.operator.toLowerCase().includes(q) ||
+          u.union.toLowerCase().includes(q) ||
+          u.address.toLowerCase().includes(q) ||
+          u.nationalId.includes(q),
+      );
+  return sortByRiskDesc(base);
 });
 
 function handleSelectUnit(u: Unit): void {
@@ -141,6 +211,17 @@ function confirmNonCooperation(): void {
       nonCooperation: true,
     },
   });
+  const relatedMission = unitsStore.missions.find((m) => m.shopId === u.backendId && m.backendId);
+  if (relatedMission?.backendId) {
+    void unitsStore
+      .addMissionTraceAsync(
+        relatedMission.backendId,
+        relatedMission.latestStatus || u.status,
+        notesText || 'عدم همکاری با بازرس',
+        { hasNonCooperation: true },
+      )
+      .catch(() => undefined);
+  }
   unitsStore.addAudit(inspectorName, 'ثبت عدم همکاری متصدی در مرحله پلمپ', `واحد: ${u.name} (شناسه: ${u.id})`);
   $q.notify({
     type: 'warning',
@@ -182,6 +263,27 @@ function confirmSeal(): void {
   });
   showSealModal.value = false;
 }
+
+// Dialog: انتخاب مسیریاب
+const showNavigationModal = ref(false);
+const activeUnitForNav = ref<Unit | null>(null);
+const activeNavCoords = ref<[number, number]>([31.32, 48.68]);
+
+function handleNavigateUnit(u: Unit): void {
+  const coords = extractRealCoords(u as unknown as Record<string, unknown>);
+  if (!coords) {
+    $q.notify({
+      type: 'warning',
+      message: `موقعیت مکانی دقیق برای واحد «${u.name}» ثبت نشده است.`,
+      caption: 'لطفاً موقعیت را از روی نقشه یا ویرایش متصدی تکمیل نمایید.',
+      position: 'top',
+    });
+    return;
+  }
+  activeUnitForNav.value = u;
+  activeNavCoords.value = coords;
+  showNavigationModal.value = true;
+}
 </script>
 
 <template>
@@ -193,11 +295,11 @@ function confirmSeal(): void {
       </div>
     </div>
 
-    <!-- Ahvaz Interactive Heatmap -->
-    <AhvazInspectionHeatmap
+    <!-- Neshan Interactive Heatmap -->
+    <NeshanHeatmapMap
       :units="filteredUnits"
+      :missions="userStageMissions"
       :selected-unit-id="selectedUnitId"
-      stage="seal_ordered"
       stage-title="موقعیت واحدهای اقدام به پلمپ اهواز"
       height="400px"
       @select-unit="handleSelectUnit"
@@ -229,16 +331,21 @@ function confirmSeal(): void {
             <h3 class="unit-name">{{ u.name }}</h3>
             <span class="unit-union">{{ u.union }}</span>
           </div>
+          <RiskPill
+            :level="u.riskLevel || 'low'"
+            :score="u.riskScore"
+            :label="u.riskLevelTitlePersian"
+          />
+        </div>
+
+        <div v-if="u.risk.nonCooperation" class="unit-banners-stack">
+          <NonCoopBanner />
         </div>
 
         <div class="unit-info-body">
           <div class="info-row">
             <User class="icon-xs text-muted" />
             <span>متصدی: <strong>{{ u.operator }}</strong> (کدملی: {{ fa(u.nationalId) }})</span>
-          </div>
-          <div class="info-row">
-            <Calendar class="icon-xs text-muted" />
-            <span>تاریخ تولد متصدی: {{ u.birthDate ? fa(u.birthDate) : '—' }}</span>
           </div>
           <div class="info-row">
             <Phone class="icon-xs text-muted" />
@@ -272,6 +379,26 @@ function confirmSeal(): void {
 
           <button
             type="button"
+            class="action-btn-secondary btn-nav"
+            @click.stop="handleNavigateUnit(u)"
+            data-testid="navigate-unit-btn"
+          >
+            <Navigation class="icon-xs" />
+            <span>مسیریابی</span>
+          </button>
+
+          <button
+            type="button"
+            class="action-btn-secondary"
+            @click.stop="openRiskDetail(u)"
+            data-testid="risk-detail-btn"
+          >
+            <ShieldAlert class="icon-xs" />
+            <span>جزئیات ریسک</span>
+          </button>
+
+          <button
+            type="button"
             class="action-btn-secondary"
             @click.stop="openEdit(u)"
             data-testid="edit-operator-btn"
@@ -292,6 +419,15 @@ function confirmSeal(): void {
 
           <button
             type="button"
+            class="action-btn-secondary"
+            @click.stop="handleVacateUnit(u)"
+            data-testid="vacate-unit-btn"
+          >
+            <span>تخلیه واحد صنفی</span>
+          </button>
+
+          <button
+            type="button"
             class="action-btn-danger"
             @click.stop="handleOpenSealModal(u)"
             data-testid="execute-seal-btn"
@@ -306,13 +442,13 @@ function confirmSeal(): void {
     <!-- 2. Desktop Table View for Monitor Screen (For Chamber of Commerce & Union roles) -->
     <div v-if="isStaff" class="desktop-table-container">
       <div class="table-card shadow-card">
-        <div class="table-scroll-wrap">
+        <div class="table-scroll-wrap" tabindex="0" role="region" aria-label="جدول پرونده‌های اقدام به پلمپ">
           <table class="warnings-data-table" dir="rtl">
             <thead>
               <tr>
                 <th class="th-unit">نام واحد صنفی و اتحادیه</th>
+                <th class="th-risk">سطح ریسک</th>
                 <th class="th-operator">متصدی و کدملی</th>
-                <th class="th-birth">تاریخ تولد</th>
                 <th class="th-phone">شماره همراه</th>
                 <th class="th-address">نشانی و منطقه</th>
                 <th class="th-violation">علت بازرسی</th>
@@ -335,6 +471,15 @@ function confirmSeal(): void {
                     </div>
                   </td>
 
+                  <!-- ریسک فازی -->
+                  <td class="td-risk">
+                    <RiskPill
+                      :level="u.riskLevel || 'low'"
+                      :score="u.riskScore"
+                      :label="u.riskLevelTitlePersian"
+                    />
+                  </td>
+
                   <!-- متصدی و کدملی (وسط‌چین - هر مورد در یک خط) -->
                   <td class="td-operator">
                     <div class="op-cell-wrap">
@@ -343,10 +488,6 @@ function confirmSeal(): void {
                     </div>
                   </td>
 
-                  <!-- تاریخ تولد متصدی (وسط‌چین) -->
-                  <td class="td-birth">
-                    <span class="birth-date-text">{{ u.birthDate ? fa(u.birthDate) : '—' }}</span>
-                  </td>
 
                   <!-- شماره همراه (وسط‌چین) -->
                   <td class="td-phone">
@@ -395,6 +536,32 @@ function confirmSeal(): void {
 
                       <button
                         type="button"
+                        class="tbl-btn tbl-btn-nav"
+                        @click="handleNavigateUnit(u)"
+                        data-testid="tbl-navigate-btn"
+                        aria-label="مسیریابی واحد"
+                      >
+                        <Navigation class="icon-xs" />
+                        <q-tooltip class="action-tooltip" anchor="top middle" self="bottom middle" :offset="[0, 6]">
+                          مسیریابی واحد صنفی (نشان، بلد، Google)
+                        </q-tooltip>
+                      </button>
+
+                      <button
+                        type="button"
+                        class="tbl-btn tbl-btn-edit"
+                        @click="openRiskDetail(u)"
+                        data-testid="tbl-risk-detail-btn"
+                        aria-label="جزئیات ریسک"
+                      >
+                        <ShieldAlert class="icon-xs" />
+                        <q-tooltip class="action-tooltip" anchor="top middle" self="bottom middle" :offset="[0, 6]">
+                          جزئیات ریسک
+                        </q-tooltip>
+                      </button>
+
+                      <button
+                        type="button"
                         class="tbl-btn tbl-btn-edit"
                         @click="openEdit(u)"
                         data-testid="tbl-edit-operator-btn"
@@ -421,6 +588,19 @@ function confirmSeal(): void {
 
                       <button
                         type="button"
+                        class="tbl-btn tbl-btn-edit"
+                        @click="handleVacateUnit(u)"
+                        data-testid="tbl-vacate-unit-btn"
+                        aria-label="تخلیه واحد صنفی"
+                      >
+                        <ShieldAlert class="icon-xs" />
+                        <q-tooltip class="action-tooltip" anchor="top middle" self="bottom middle" :offset="[0, 6]">
+                          تخلیه واحد صنفی
+                        </q-tooltip>
+                      </button>
+
+                      <button
+                        type="button"
                         class="tbl-btn tbl-btn-seal"
                         @click="handleOpenSealModal(u)"
                         data-testid="tbl-seal-btn"
@@ -435,15 +615,14 @@ function confirmSeal(): void {
                   </td>
                 </tr>
 
-                <!-- سطر فیلد توضیحات در زیر رکورد مربوطه -->
                 <tr
+                  v-if="u.risk.nonCooperation"
                   :class="['table-notes-row', { 'is-selected': u.id === selectedUnitId }]"
                   @click="handleSelectUnit(u)"
                 >
                   <td colspan="7" class="td-notes-sub">
-                    <div class="notes-sub-inner">
-                      <span class="notes-sub-label">توضیحات:</span>
-                      <span class="notes-sub-content">{{ u.notes || 'توضیحی برای این پرونده ثبت نشده است.' }}</span>
+                    <div class="unit-banners-stack">
+                      <NonCoopBanner />
                     </div>
                   </td>
                 </tr>
@@ -464,6 +643,11 @@ function confirmSeal(): void {
     <EditOperatorModal
       v-model="showEditModal"
       :unit="activeUnitForEdit"
+    />
+
+    <ShopRiskDetailDialog
+      v-model="showRiskDetailDialog"
+      :unit="riskDetailUnit"
     />
 
     <!-- ۱. پنل ثبت عدم همکاری متصدی -->
@@ -601,6 +785,15 @@ function confirmSeal(): void {
         </q-card-actions>
       </q-card>
     </q-dialog>
+
+    <!-- Navigation chooser modal -->
+    <NavigationChooserDialog
+      v-model="showNavigationModal"
+      :unit-name="activeUnitForNav?.name"
+      :address="activeUnitForNav?.address || activeUnitForNav?.region"
+      :latitude="activeNavCoords[0]"
+      :longitude="activeNavCoords[1]"
+    />
   </div>
 </template>
 
@@ -1128,6 +1321,17 @@ function confirmSeal(): void {
     }
   }
 
+  &.tbl-btn-nav {
+    background: rgba(2, 132, 199, 0.1);
+    color: #0284c7;
+    border-color: rgba(2, 132, 199, 0.25);
+
+    &:hover {
+      background: rgba(2, 132, 199, 0.2);
+      color: #0369a1;
+    }
+  }
+
   &.tbl-btn-edit {
     background: oklch(from var(--primary) l c h / 10%);
     color: var(--primary);
@@ -1369,5 +1573,17 @@ function confirmSeal(): void {
       }
     }
   }
+}
+
+.unit-banners-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.th-risk,
+.td-risk {
+  text-align: center;
+  white-space: nowrap;
 }
 </style>

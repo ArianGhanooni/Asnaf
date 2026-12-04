@@ -8,13 +8,26 @@ public sealed class DesignTimeDbContextFactory : IDesignTimeDbContextFactory<APM
 {
     public APMDBContext CreateDbContext(string[] args)
     {
-        var configuration = new ConfigurationBuilder()
-            .SetBasePath(Directory.GetCurrentDirectory())
-            .AddJsonFile("appsettings.json")
-            .Build();
+        Cloudland.APM.Models.Configuration.EnvLoader.Load();
+        var connectionString = Environment.GetEnvironmentVariable("ConnectionStrings:DefaultConnection")
+            ?? Environment.GetEnvironmentVariable("ConnectionStrings__DefaultConnection");
+
+        if (string.IsNullOrEmpty(connectionString))
+        {
+            var configuration = new ConfigurationBuilder()
+                .SetBasePath(Directory.GetCurrentDirectory())
+                .AddJsonFile("appsettings.json", optional: true)
+                .Build();
+            connectionString = configuration.GetConnectionString("DefaultConnection") 
+                ?? configuration.GetConnectionString("APMConnectionString");
+        }
+
+        if (string.IsNullOrEmpty(connectionString))
+        {
+            throw new InvalidOperationException("Connection string 'DefaultConnection' is required in .env.");
+        }
+
         var builder = new DbContextOptionsBuilder<APMDBContext>();
-        var connectionString = configuration.GetConnectionString("DefaultConnection") 
-            ?? configuration.GetConnectionString("APMConnectionString");
         builder.UseSqlServer(connectionString);
         return new APMDBContext(builder.Options);
     }

@@ -1,0 +1,135 @@
+name: Deploy asnaf-frontend to Production
+
+on:
+  pull_request:
+    types: [closed]
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: production-deploy-asnaf-frontend
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build, Verify & Deploy Frontend
+    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.merged == true && github.event.pull_request.head.ref == 'dev')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && 'main' || github.ref }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+          cache-dependency-path: 'package-lock.json'
+
+      - name: Install Frontend Dependencies
+        run: |
+          npm ci || npm install
+
+      - name: Typecheck Verification
+        run: |
+          npm run typecheck
+
+      - name: Build Quasar SPA Application
+        run: |
+          npm run build
+
+      - name: Verify Frontend Build Artifacts
+        run: |
+          if [ ! -d "dist/spa" ] || [ ! -f "dist/spa/index.html" ]; then
+            echo "::error::Build verification failed: dist/spa or dist/spa/index.html not found!"
+            exit 1
+          fi
+          echo "Build artifact verification passed. dist/spa is ready for deployment."
+
+      - name: Deploy Frontend SPA & Reload Nginx
+        env:
+          SERVER_PASSWORD: ${{ secrets.SERVER_PASSWORD }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SERVER_HOST: ${{ vars.SERVER_HOST || secrets.SERVER_HOST || '45.92.93.96' }}
+          SERVER_USER: ${{ vars.SERVER_USER || secrets.SERVER_USER || 'root' }}
+          SERVER_PORT: ${{ vars.SERVER_PORT || secrets.SERVER_PORT || '22' }}
+          TARGET_DIR: ${{ vars.TARGET_DIR || secrets.TARGET_DIR || '/opt/web-apps/Asnaf/spa' }}
+        run: |
+          SSH_OPTS="-o StrictHostKeyChecking=no -p ${SERVER_PORT}"
+
+          if [ -n "$SERVER_PASSWORD" ]; then
+            echo "==> Deploying with SERVER_PASSWORD (sshpass + rsync)..."
+            if ! command -v sshpass >/dev/null 2>&1; then
+              sudo apt-get update && sudo apt-get install -y sshpass rsync
+            fi
+            export SSHPASS="$SERVER_PASSWORD"
+            SSH_CMD="sshpass -e ssh ${SSH_OPTS} ${SERVER_USER}@${SERVER_HOST}"
+            RSYNC_RSH="sshpass -e ssh ${SSH_OPTS}"
+            TARGET_DEST="${SERVER_USER}@${SERVER_HOST}:${TARGET_DIR}/"
+          elif [ -n "$SSH_PRIVATE_KEY" ]; then
+            echo "==> Deploying with SSH_PRIVATE_KEY..."
+            mkdir -p ~/.ssh
+            python3 -c "
+          import os
+          raw = os.environ.get('SSH_PRIVATE_KEY', '').strip()
+          if (raw.startswith('\"') and raw.endswith('\"')) or (raw.startswith(\"'\") and raw.endswith(\"'\")):
+              raw = raw[1:-1].strip()
+          raw = raw.replace('\\r\\n', '\n').replace('\\n', '\n').replace('\r', '')
+          if '-----BEGIN OPENSSH PRIVATE KEY-----' in raw and '\n' not in raw:
+              raw = raw.replace('-----BEGIN OPENSSH PRIVATE KEY-----', '-----BEGIN OPENSSH PRIVATE KEY-----\n')
+              raw = raw.replace('-----END OPENSSH PRIVATE KEY-----', '\n-----END OPENSSH PRIVATE KEY-----\n')
+          if not raw.endswith('\n'):
+              raw += '\n'
+          key_path = os.path.expanduser('~/.ssh/id_deploy')
+          with open(key_path, 'w') as f:
+              f.write(raw)
+          os.chmod(key_path, 0o600)
+          "
+            if ! ssh-keygen -y -f ~/.ssh/id_deploy > /dev/null 2>&1; then
+              echo "::error::Invalid SSH private key format."
+              exit 1
+            fi
+            cat >> ~/.ssh/config <<EOF
+          Host production
+              HostName ${SERVER_HOST}
+              User ${SERVER_USER}
+              Port ${SERVER_PORT}
+              IdentityFile ~/.ssh/id_deploy
+              IdentitiesOnly yes
+              StrictHostKeyChecking no
+              KexAlgorithms ecdh-sha2-nistp256,curve25519-sha256,diffie-hellman-group14-sha256
+              ServerAliveInterval 30
+              ServerAliveCountMax 5
+          EOF
+            SSH_CMD="ssh production"
+            RSYNC_RSH="ssh"
+            TARGET_DEST="production:${TARGET_DIR}/"
+          else
+            echo "::error::Neither SERVER_PASSWORD nor SSH_PRIVATE_KEY secret is configured."
+            exit 1
+          fi
+
+          echo "==> Preparing frontend SPA directory and backup on server ($TARGET_DIR)..."
+          $SSH_CMD "bash -e -s" << EOF
+            SPA_DIR="${TARGET_DIR}"
+            mkdir -p "\$SPA_DIR"
+            if [ -f "\$SPA_DIR/index.html" ]; then
+              BACKUP_PATH="\${SPA_DIR}_backup_\$(date +%Y%m%d_%H%M%S)"
+              echo "Backing up current SPA build to \$BACKUP_PATH..."
+              cp -r "\$SPA_DIR" "\$BACKUP_PATH"
+              BACKUP_BASE="\$(dirname "\$SPA_DIR")"
+              APP_NAME="\$(basename "\$SPA_DIR")"
+              ls -dt "\$BACKUP_BASE"/\${APP_NAME}_backup_* 2>/dev/null | tail -n +6 | xargs -r rm -rf
+            fi
+          EOF
+
+          echo "==> Syncing compiled SPA assets to $TARGET_DIR/..."
+          rsync -avz --delete -e "$RSYNC_RSH" dist/spa/ "$TARGET_DEST"
+
+          echo "==> Testing Nginx configuration and reloading..."
+          $SSH_CMD "nginx -t && systemctl reload nginx"
+          echo "Frontend SPA deployment complete."

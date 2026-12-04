@@ -10,7 +10,7 @@ using Cloudland.APM.Models;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Distributed;
-using Nest;
+using Elastic.Clients.Elasticsearch;
 using Raven.Client.Documents.Session;
 
 namespace Cloudland.APM.Microservices.AppManagement.CQRS.Handlers.ConstantPermission.Query;
@@ -20,7 +20,7 @@ public sealed class GetConstantPermissionRecursiveHandler(
     EntityFrameworkCore.Repository.Interfaces.IRepository<ConstantRecursive> repository,
     IMapper mapper,
     IPublishEndpoint publishEndpoint,
-    IElasticClient elasticClient,
+    ElasticsearchClient elasticClient,
     IDistributedCache distributedCache,
     IHttpContextAccessor httpContextAccessor,
     IAsyncDocumentSession dbSession,

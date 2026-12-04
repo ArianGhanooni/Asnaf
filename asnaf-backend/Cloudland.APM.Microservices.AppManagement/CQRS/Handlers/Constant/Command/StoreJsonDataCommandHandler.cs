@@ -6,6 +6,7 @@ using System.ComponentModel.DataAnnotations;
 using Cloudland.APM.DTO;
 using Cloudland.APM.Microservices.AppManagement.CQRS.Commands;
 using Cloudland.APM.Microservices.AppManagement.Services;
+using Cloudland.APM.ShareObjects.Extensions;
 
 namespace Cloudland.APM.Microservices.AppManagement.CQRS.Handlers.Constant.Command;
 
@@ -26,7 +27,20 @@ public sealed class StoreJsonDataCommandHandler(
         var userId = GetCurrentUserId(httpContext);
 
         var constant = await GetConstantByIdAsync(request.NodeId, cancellationToken);
-        if (constant?.ParentId == null)
+        if (constant == null)
+            return false;
+
+        if (string.Equals(request.NodeType, "CUSTOM_ZONES_GEOJSON", StringComparison.OrdinalIgnoreCase))
+        {
+            // Validate JSON payload before storing directly on the constant (including root constants)
+            using var _ = JsonDocument.Parse(request.DataObject);
+            constant.JsonData = request.DataObject;
+            repository.Update(constant);
+            var saved = await unitOfWork.SaveChangesAsync(cancellationToken: cancellationToken);
+            return saved > 0;
+        }
+
+        if (constant.ParentId == null)
             return false;
 
         var dtoObject = await ProcessDtoObjectAsync(request, cancellationToken);
@@ -51,12 +65,8 @@ public sealed class StoreJsonDataCommandHandler(
 
     private static Guid GetCurrentUserId(HttpContext httpContext)
     {
-        var userIdClaim = httpContext.User.Claims.Skip(10).FirstOrDefault()?.Value;
-
-        if (string.IsNullOrEmpty(userIdClaim) || !Guid.TryParse(userIdClaim, out var userId))
-            throw new UnauthorizedAccessException("User ID not found in claims");
-
-        return userId;
+        return httpContext.User.GetUserId()
+            ?? throw new UnauthorizedAccessException("User ID not found in claims");
     }
 
     private async Task<Cloudland.APM.Models.Constant?> GetConstantByIdAsync(Guid nodeId, CancellationToken cancellationToken)

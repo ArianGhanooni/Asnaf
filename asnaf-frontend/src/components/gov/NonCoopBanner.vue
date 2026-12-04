@@ -1,9 +1,24 @@
 <script setup lang="ts">
+import { computed } from 'vue';
+import { useUnitsStore } from 'src/stores/units';
+
+const props = defineProps<{
+  text?: string | undefined;
+}>();
+
+const unitsStore = useUnitsStore();
+
+const displayText = computed(
+  () =>
+    props.text ||
+    unitsStore.fuzzyRiskSettings?.actionRule1 ||
+    'این واحد همکاری نداشته است، نسبت به صدور دعوتنامه اقدام شود.',
+);
 </script>
 
 <template>
   <div class="noncoop-banner">
-    این واحد همکاری نداشته است، نسبت به صدور دعوتنامه اقدام شود.
+    {{ displayText }}
   </div>
 </template>
 

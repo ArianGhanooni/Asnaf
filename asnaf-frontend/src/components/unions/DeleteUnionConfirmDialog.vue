@@ -1,39 +1,73 @@
 <script setup lang="ts">
-import type { UnionRegistryItem } from 'src/types/asnaf';
-import { useUnionsStore } from 'src/stores/unions';
+import { ref, watch } from 'vue';
 import { useQuasar } from 'quasar';
-import { fa } from 'src/utils/fa';
 import { AlertTriangle, Trash2, X } from 'lucide-vue-next';
+import BaseButton from 'src/components/common/BaseButton.vue';
+import { useUnionsStore } from 'src/stores/unions';
+import type { UnionRegistryItem } from 'src/types/asnaf';
 
-const props = defineProps<{
-  modelValue: boolean;
-  union: UnionRegistryItem | null;
-}>();
+interface Props {
+  readonly modelValue: boolean;
+  readonly union: UnionRegistryItem | null;
+}
+
+const props = defineProps<Props>();
 
 const emit = defineEmits<{
   (e: 'update:modelValue', value: boolean): void;
-  (e: 'confirmed', unionId: number): void;
+  (e: 'deleted', unionId: string): void;
 }>();
 
 const $q = useQuasar();
 const unionsStore = useUnionsStore();
 
-function handleConfirmDelete(): void {
-  if (!props.union) return;
+const isDeleting = ref(false);
+const errorMessage = ref<string | null>(null);
 
-  const unionName = props.union.name;
-  const unionId = props.union.id;
+watch(
+  () => [props.modelValue, props.union?.id],
+  () => {
+    errorMessage.value = null;
+  }
+);
 
-  unionsStore.deleteUnion(unionId);
-
-  $q.notify({
-    type: 'negative',
-    message: `اتحادیه «${unionName}» با موفقیت حذف گردید.`,
-    position: 'top',
-  });
-
-  emit('confirmed', unionId);
+function closeDialog(): void {
+  if (isDeleting.value) return;
   emit('update:modelValue', false);
+}
+
+async function handleConfirmDelete(): Promise<void> {
+  if (!props.union || isDeleting.value) return;
+
+  isDeleting.value = true;
+  errorMessage.value = null;
+
+  try {
+    const deletedId = props.union.id;
+    const deletedName = props.union.name;
+    await unionsStore.deleteUnion(deletedId);
+
+    $q.notify({
+      type: 'positive',
+      message: `اتحادیه «${deletedName}» با موفقیت حذف شد.`,
+      position: 'top',
+    });
+
+    emit('deleted', deletedId);
+    emit('update:modelValue', false);
+  } catch (err) {
+    const msg =
+      err instanceof Error ? err.message : 'امکان حذف اتحادیه به دلیل اطلاعات وابسته وجود ندارد.';
+    errorMessage.value = msg;
+    $q.notify({
+      type: 'negative',
+      message: msg,
+      position: 'top',
+      timeout: 5000,
+    });
+  } finally {
+    isDeleting.value = false;
+  }
 }
 </script>
 
@@ -41,153 +75,143 @@ function handleConfirmDelete(): void {
   <q-dialog
     :model-value="modelValue"
     persistent
-    transition-show="scale"
-    transition-hide="scale"
     @update:model-value="emit('update:modelValue', $event)"
   >
-    <q-card class="delete-union-dialog" dir="rtl" data-testid="delete-union-confirm-dialog">
-      <!-- Header -->
-      <q-card-section class="dialog-header">
-        <div class="header-content">
-          <div class="warning-icon-wrap">
-            <AlertTriangle class="warning-icon" />
+    <div v-if="union" class="delete-union-modal" data-testid="delete-union-dialog">
+      <div class="dialog-header">
+        <div class="header-identity">
+          <div class="danger-icon-wrap">
+            <AlertTriangle class="danger-icon" />
           </div>
           <div>
-            <h3 class="dialog-title">تایید حذف اتحادیه صنفی</h3>
+            <h3 class="header-title">تایید حذف اتحادیه صنفی</h3>
           </div>
         </div>
-        <button
-          type="button"
-          class="btn-close"
-          @click="emit('update:modelValue', false)"
-          aria-label="بستن"
-        >
-          <X class="icon-sm" />
-        </button>
-      </q-card-section>
 
-      <q-separator />
+        <BaseButton
+          variant="ghost"
+          size="xs"
+          :icon="X"
+          :disable="isDeleting"
+          test-id="btn-close-delete-union-dialog"
+          @click="closeDialog"
+        />
+      </div>
 
-      <!-- Body -->
-      <q-card-section class="dialog-body" v-if="union">
+      <div class="dialog-body">
         <p class="confirm-message">
-          آیا از حذف کامل اتحادیه
-          <strong class="highlight-union-name">«{{ union.name }}»</strong>
-          از سامانه اتاق اصناف اطمینان دارید؟
+          آیا از حذف اتحادیه
+          <span class="highlight-union-name">«{{ union.name }}»</span>
+          اطمینان دارید؟
         </p>
 
         <div class="union-summary-box">
           <div class="summary-row">
-            <span class="label">رسته صنف:</span>
-            <span class="value">{{ union.categoryLabel }}</span>
+            <span class="label">رسته صنفی:</span>
+            <span class="value">{{ union.categoryTitle || 'ثبت نشده' }}</span>
           </div>
           <div class="summary-row">
             <span class="label">رئیس اتحادیه:</span>
-            <span class="value font-bold">{{ union.presidentName }}</span>
+            <span class="value">{{ union.presidentName || 'ثبت نشده' }}</span>
           </div>
           <div class="summary-row">
-            <span class="label">تعداد کاربران فعال:</span>
-            <span class="value">{{ fa(union.usersCount) }} نفر</span>
+            <span class="label">کاربران متصل:</span>
+            <span class="value">{{ union.usersCount }} کاربر</span>
           </div>
           <div class="summary-row">
-            <span class="label">واحدهای صنفی فعال:</span>
-            <span class="value">{{ fa(union.activeMembersCount) }} واحد</span>
+            <span class="label">واحدهای صنفی:</span>
+            <span class="value">{{ union.activeMembersCount }} واحد</span>
           </div>
         </div>
 
         <div class="alert-box-danger">
-          <AlertTriangle class="icon-xs alert-icon" />
+          <AlertTriangle class="alert-icon" />
           <span>
-            هشدار: این عملیات غیرقابل بازگشت است و دسترسی کاربران مرتبط با این اتحادیه نیز لغو خواهد شد.
+            با حذف اتحادیه، حساب‌های کاربری متصل به این اتحادیه نیز غیرفعال می‌شوند. در صورت وجود
+            واحد صنفی، پرونده مأموریت یا بازرس ثبت‌شده، سرور اجازه حذف نخواهد داد.
           </span>
         </div>
-      </q-card-section>
 
-      <q-separator />
+        <div v-if="errorMessage" class="backend-error-box" data-testid="delete-union-error-box">
+          {{ errorMessage }}
+        </div>
+      </div>
 
-      <!-- Actions -->
-      <q-card-actions class="dialog-footer">
-        <button
-          type="button"
-          class="btn-cancel"
-          @click="emit('update:modelValue', false)"
-        >
-          انصراف
-        </button>
-        <button
-          type="button"
-          class="btn-confirm-delete"
+      <div class="dialog-footer">
+        <BaseButton
+          variant="secondary"
+          label="انصراف"
+          :disable="isDeleting"
+          test-id="btn-cancel-delete-union"
+          @click="closeDialog"
+        />
+        <BaseButton
+          variant="danger"
+          :icon="Trash2"
+          label="تایید و حذف اتحادیه"
+          :loading="isDeleting"
+          test-id="btn-confirm-delete-union"
           @click="handleConfirmDelete"
-          data-testid="btn-confirm-delete-union"
-        >
-          <Trash2 class="icon-sm" />
-          <span>بله، حذف اتحادیه</span>
-        </button>
-      </q-card-actions>
-    </q-card>
+        />
+      </div>
+    </div>
   </q-dialog>
 </template>
 
 <style scoped lang="scss">
-.delete-union-dialog {
-  width: 100%;
-  max-width: 32rem;
-  border-radius: var(--radius-xl, 1rem);
+.delete-union-modal {
+  width: min(500px, 94vw);
   background-color: var(--card);
   color: var(--card-foreground);
-  box-shadow: 0 20px 45px rgba(0, 0, 0, 0.25);
+  border-radius: var(--radius-xl);
   border: 1px solid var(--border);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.25);
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
 
 .dialog-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 1rem 1.25rem;
-  background-color: var(--muted);
-}
-
-.header-content {
-  display: flex;
-  align-items: center;
   gap: 0.75rem;
-}
+  padding: 1rem 1.25rem;
+  border-block-end: 1px solid var(--border);
 
-.warning-icon-wrap {
-  display: grid;
-  place-items: center;
-  width: 2.5rem;
-  height: 2.5rem;
-  border-radius: 0.5rem;
-  background-color: oklch(from var(--destructive) l c h / 14%);
-  color: var(--destructive);
-}
+  .header-identity {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+  }
 
-.warning-icon {
-  width: 1.35rem;
-  height: 1.35rem;
-}
+  .danger-icon-wrap {
+    display: grid;
+    place-items: center;
+    width: 2.5rem;
+    height: 2.5rem;
+    border-radius: var(--radius-md);
+    background-color: oklch(from var(--destructive) l c h / 12%);
+    color: var(--destructive);
+    flex-shrink: 0;
+  }
 
-.dialog-title {
-  margin: 0;
-  font-size: 1.05rem;
-  font-weight: 700;
-  color: var(--foreground);
-}
+  .danger-icon {
+    width: 1.35rem;
+    height: 1.35rem;
+  }
 
-.btn-close {
-  display: grid;
-  place-items: center;
-  background: none;
-  border: none;
-  padding: 0.35rem;
-  border-radius: 0.375rem;
-  color: var(--muted-foreground);
-  cursor: pointer;
-
-  &:hover {
+  .header-title {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 700;
     color: var(--foreground);
+  }
+
+  .header-sub {
+    margin: 0.15rem 0 0;
+    font-size: 0.75rem;
+    color: var(--muted-foreground);
   }
 }
 
@@ -195,7 +219,7 @@ function handleConfirmDelete(): void {
   padding: 1.25rem;
   display: flex;
   flex-direction: column;
-  gap: 1rem;
+  gap: 0.875rem;
 }
 
 .confirm-message {
@@ -220,6 +244,10 @@ function handleConfirmDelete(): void {
   border: 1px solid var(--border);
   font-size: 0.8125rem;
 
+  @media (max-width: 520px) {
+    grid-template-columns: 1fr;
+  }
+
   .summary-row {
     display: flex;
     align-items: center;
@@ -228,28 +256,44 @@ function handleConfirmDelete(): void {
     .label {
       color: var(--muted-foreground);
     }
+
     .value {
       color: var(--foreground);
+      font-weight: 600;
     }
   }
 }
 
 .alert-box-danger {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 0.5rem;
-  padding: 0.65rem 0.85rem;
+  padding: 0.7rem 0.85rem;
   border-radius: var(--radius-md);
   background-color: oklch(from var(--destructive) l c h / 8%);
-  border: 1px solid oklch(from var(--destructive) l c h / 20%);
+  border: 1px solid oklch(from var(--destructive) l c h / 22%);
   color: var(--destructive);
-  font-size: 0.75rem;
-  line-height: 1.45;
+  font-size: 0.76rem;
+  line-height: 1.5;
   font-weight: 600;
 
   .alert-icon {
+    width: 1rem;
+    height: 1rem;
     flex-shrink: 0;
+    margin-block-start: 0.1rem;
   }
+}
+
+.backend-error-box {
+  padding: 0.65rem 0.85rem;
+  border-radius: var(--radius-md);
+  background-color: oklch(from var(--destructive) l c h / 12%);
+  border: 1px solid var(--destructive);
+  color: var(--destructive);
+  font-size: 0.8rem;
+  font-weight: 700;
+  line-height: 1.5;
 }
 
 .dialog-footer {
@@ -259,49 +303,6 @@ function handleConfirmDelete(): void {
   gap: 0.5rem;
   padding: 0.875rem 1.25rem;
   background-color: var(--muted);
-}
-
-.btn-cancel {
-  padding: 0.5rem 1rem;
-  border-radius: var(--radius-md, 0.375rem);
-  border: 1px solid var(--border);
-  background: var(--card);
-  color: var(--foreground);
-  font-size: 0.8125rem;
-  font-weight: 500;
-  cursor: pointer;
-
-  &:hover {
-    background-color: var(--muted);
-  }
-}
-
-.btn-confirm-delete {
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
-  padding: 0.5rem 1.25rem;
-  border-radius: var(--radius-md, 0.375rem);
-  border: none;
-  background-color: var(--destructive);
-  color: white;
-  font-size: 0.8125rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: opacity 0.15s ease;
-
-  &:hover {
-    opacity: 0.9;
-  }
-}
-
-.icon-sm {
-  width: 1rem;
-  height: 1rem;
-}
-.icon-xs {
-  width: 0.875rem;
-  height: 0.875rem;
+  border-block-start: 1px solid var(--border);
 }
 </style>
-

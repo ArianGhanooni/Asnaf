@@ -21,6 +21,5 @@ public sealed class APMProfiles : BaseProfiles
          CreateMap<ConstantRecursive, ConstantRecursiveDTO>().ReverseMap();
          CreateMap<ConstantRecursiveWithPermission, ConstantRecursiveWithPermissionDTO>().ReverseMap();
          CreateMap<UserConstantPermission, UserConstantPermissionDTO>().ReverseMap();
-         CreateMap<Calendar, CalendarDTO>().ReverseMap();
     }
 }

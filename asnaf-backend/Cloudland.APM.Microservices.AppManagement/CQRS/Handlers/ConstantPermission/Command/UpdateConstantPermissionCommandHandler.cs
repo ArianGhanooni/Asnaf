@@ -9,7 +9,7 @@ using Cloudland.APM.Microservices.AppManagement.CQRS.Handlers.Base;
 using Cloudland.APM.Models;
 using MediatR;
 using Microsoft.Extensions.Caching.Distributed;
-using Nest;
+using Elastic.Clients.Elasticsearch;
 using Raven.Client.Documents.Session;
 
 namespace Cloudland.APM.Microservices.AppManagement.CQRS.Handlers.ConstantPermission.Command;
@@ -19,7 +19,7 @@ public sealed class UpdateConstantPermissionCommandHandler(
     EntityFrameworkCore.Repository.Interfaces.IRepository<UserConstantPermission> repository,
     IMapper mapper,
     IPublishEndpoint publishEndpoint,
-    IElasticClient elasticClient,
+    ElasticsearchClient elasticClient,
     IDistributedCache distributedCache,
     IHttpContextAccessor httpContextAccessor,
     IAsyncDocumentSession dbSession,
@@ -35,13 +35,11 @@ public sealed class UpdateConstantPermissionCommandHandler(
         if (httpContext == null)
             throw new InvalidOperationException("Cannot resolve user claims outside of an HTTP request context.");
 
-        var claim = httpContext.User.Claims.Skip(10).FirstOrDefault()?.Value;
-        if (claim == null)
-            throw new UnauthorizedAccessException(
-                "The required 'NameIdentifier' claim is missing or the user is not authenticated.");
-
-        if (!Guid.TryParse(claim, out var userClaimId))
-            throw new InvalidCastException("The user's 'NameIdentifier' claim value is not a valid GUID format.");
+        var user = httpContext.User;
+        var claim = user.FindFirst("userId")?.Value
+                 ?? user.FindFirst(ClaimTypes.NameIdentifier)?.Value
+                 ?? user.FindFirst("sub")?.Value;
+        var userClaimId = Guid.TryParse(claim, out var parsedId) ? parsedId : Guid.Empty;
 
         var predicate = PredicateBuilder.New<UserConstantPermission>(true);
         if (request.userId.HasValue)

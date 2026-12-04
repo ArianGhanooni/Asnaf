@@ -2,14 +2,15 @@ using Cloudland.APM.DataBaseContext;
 using Cloudland.APM.DTO;
 using Cloudland.APM.Microservices.AppManagement.Extensions;
 using Cloudland.APM.Models;
+using Elastic.Clients.Elasticsearch;
+using Elastic.Clients.Elasticsearch.Core.Bulk;
 using Microsoft.EntityFrameworkCore;
-using Nest;
 
 namespace Cloudland.APM.Microservices.AppManagement.Services;
 
 public class ReindexService : IReindexService
 {
-    private readonly IElasticClient _elasticClient;
+    private readonly ElasticsearchClient _elasticClient;
     private readonly APMDBContext _dbContext;
     private readonly ILogger<ReindexService> _logger;
 
@@ -20,7 +21,7 @@ public class ReindexService : IReindexService
         { "ConstantRecursive", (typeof(ConstantRecursive), ElasticsearchIndexNames.Constant) }
     };
 
-    public ReindexService(IElasticClient elasticClient, APMDBContext dbContext, ILogger<ReindexService> logger)
+    public ReindexService(ElasticsearchClient elasticClient, APMDBContext dbContext, ILogger<ReindexService> logger)
     {
         _elasticClient = elasticClient;
         _dbContext = dbContext;
@@ -45,10 +46,9 @@ public class ReindexService : IReindexService
             var offset = 0;
 
             // Clear existing index first
-            await _elasticClient.DeleteByQueryAsync<object>(d => d
-                .Index(indexName)
+            await _elasticClient.DeleteByQueryAsync(indexName, d => d
                 .Query(q => q.MatchAll())
-                .Conflicts(Elasticsearch.Net.Conflicts.Proceed), cancellationToken);
+                .Conflicts(Conflicts.Proceed), cancellationToken);
 
             _logger.LogInformation("Cleared existing documents from index: {IndexName}", indexName);
 
@@ -64,23 +64,31 @@ public class ReindexService : IReindexService
                 var dtoRecords = ConvertToDtos(viewRecords, viewType);
 
                 // Index the batch
-                var bulkResponse = await _elasticClient.BulkAsync(b => b
-                    .Index(indexName)
-                    .IndexMany(dtoRecords, (descriptor, record) => descriptor
-                        .Id(GetRecordId(record))
-                        .Document(record)
-                    ), cancellationToken);
+                var bulkRequest = new BulkRequest(indexName);
+                var operations = new BulkOperationsCollection();
 
-                if (bulkResponse.IsValid)
+                foreach (var record in dtoRecords)
+                {
+                    operations.Add(new BulkIndexOperation<object>(record)
+                    {
+                        Id = GetRecordId(record).ToString()
+                    });
+                }
+
+                bulkRequest.Operations = operations;
+                var bulkResponse = await _elasticClient.BulkAsync(bulkRequest, cancellationToken);
+
+                if (bulkResponse.IsValidResponse && !bulkResponse.Errors)
                 {
                     totalProcessed += viewRecords.Count;
-                    _logger.LogInformation("Processed batch: {Count} records, Total: {Total}", 
+                    _logger.LogInformation("Processed batch: {Count} records, Total: {Total}",
                         viewRecords.Count, totalProcessed);
                 }
                 else
                 {
                     totalErrors += viewRecords.Count;
-                    _logger.LogError("Failed to index batch: {Error}", bulkResponse.ServerError?.Error);
+                    _logger.LogError("Failed to index batch: {Error}",
+                        bulkResponse.ElasticsearchServerError?.Error?.Reason ?? bulkResponse.DebugInformation);
                 }
 
                 offset += batchSize;

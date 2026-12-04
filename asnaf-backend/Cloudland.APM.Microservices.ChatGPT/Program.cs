@@ -7,15 +7,16 @@ using Cloudland.APM.Models.JWT;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.ResponseCompression;
-using Microsoft.OpenApi.Models;
+using Microsoft.OpenApi;
 using Newtonsoft.Json;
 using Scalar.AspNetCore;
 using StackExchange.Redis;
 
+using Cloudland.APM.Models.Configuration;
+
+EnvLoader.Load();
 var builder = WebApplication.CreateBuilder(args);
-var configuration = new ConfigurationBuilder()
-    .AddJsonFile("appsettings.json", false)
-    .Build();
+var configuration = builder.Configuration;
 
 
 var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>();
@@ -79,17 +80,10 @@ builder.Services.AddSwaggerGen(opt =>
         Type = SecuritySchemeType.Http,
         Scheme = "Bearer"
     });
-    opt.AddSecurityRequirement(new OpenApiSecurityRequirement
+    opt.AddSecurityRequirement(document => new OpenApiSecurityRequirement
     {
         {
-            new OpenApiSecurityScheme
-            {
-                Reference = new OpenApiReference
-                {
-                    Id = "Bearer",
-                    Type = ReferenceType.SecurityScheme
-                }
-            },
+            new OpenApiSecuritySchemeReference("Bearer", document),
             []
         }
     });
@@ -124,7 +118,11 @@ builder.Services.RegisterServices(configuration);
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 builder.Services.AddProblemDetails();
 builder.Services.AddHealthChecks();
-builder.Services.AddExceptionless("az2jGErB0yTRnOILQuatkqiz0TG0WQGWUKoyvTnH");
+var exceptionlessApiKey = configuration["Exceptionless:ApiKey"];
+if (!string.IsNullOrWhiteSpace(exceptionlessApiKey))
+{
+    builder.Services.AddExceptionless(exceptionlessApiKey);
+}
 builder.Services.AddOpenApi();
 builder.Services.AddOutputCache(options =>
 {
@@ -141,7 +139,7 @@ builder.Services.AddControllers(options =>
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-    options.KnownNetworks.Clear();
+    options.KnownIPNetworks.Clear();
     options.KnownProxies.Clear();
 });
 builder.Services.AddHttpClient<IpApiClient>();
@@ -171,5 +169,8 @@ app.UseAuthentication();
 app.UseAuthorization();
 app.MapHealthChecks("/api/health");
 app.MapControllers();
-var urls = builder.Configuration.GetValue<string>("Urls") ?? "http://localhost:9000";
+var urls = Environment.GetEnvironmentVariable("Urls__ChatGPT")
+    ?? builder.Configuration.GetValue<string>("Urls:ChatGPT")
+    ?? builder.Configuration.GetValue<string>("Urls__ChatGPT")
+    ?? "http://localhost:9000";
 app.Run(urls);

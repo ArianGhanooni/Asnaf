@@ -6,9 +6,17 @@
     <meta name="description" content="<%= productDescription %>">
     <meta name="format-detection" content="telephone=no">
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
+
+    <% 
+      var apiBase = process.env.VITE_API_BASE_URL || process.env.QCLI_API_BASE_URL || '';
+      var apiOrigin = '';
+      try {
+        if (apiBase) { apiOrigin = new URL(apiBase).origin; }
+      } catch (_) {}
+    %>
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: blob: https://fonts.gstatic.com; img-src 'self' data: blob: https://*.google.com https://*.googleapis.com https://*.gstatic.com https://*.tile.openstreetmap.org https://tile.openstreetmap.org https://*.openstreetmap.org https://*.cartocdn.com https://unpkg.com;<% if (ctx.dev) { %> connect-src 'self' ws://localhost:* http://localhost:* https://fonts.googleapis.com https://fonts.gstatic.com https://*.google.com https://*.googleapis.com https://*.tile.openstreetmap.org https://tile.openstreetmap.org https://*.openstreetmap.org; worker-src 'self' blob:;<% } else { %> connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com https://*.google.com https://*.googleapis.com https://*.tile.openstreetmap.org https://tile.openstreetmap.org https://*.openstreetmap.org; worker-src 'self' blob:;<% } %>"
+      content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline' https://*.neshan.org https://fonts.googleapis.com; style-src-elem 'self' 'unsafe-inline' https://*.neshan.org https://fonts.googleapis.com; font-src 'self' data: blob: https://*.neshan.org https://*.neshanmap.ir https://fonts.gstatic.com; img-src 'self' data: blob: <%= apiOrigin %> https://*.neshan.org https://*.neshanmap.ir https://api.neshan.org;<% if (ctx.dev) { %> connect-src 'self' ws://localhost:* http://localhost:* <%= apiOrigin %> https://log.ailand.ai https://*.neshan.org https://*.neshanmap.ir https://api.neshan.org https://fonts.googleapis.com https://fonts.gstatic.com; worker-src 'self' blob:;<% } else { %> connect-src 'self' <%= apiOrigin %> https://log.ailand.ai https://*.neshan.org https://*.neshanmap.ir https://api.neshan.org https://fonts.googleapis.com https://fonts.gstatic.com; worker-src 'self' blob:;<% } %>"
     />
 
     <link rel="icon" type="image/png" sizes="128x128" href="icons/favicon-128x128.png">

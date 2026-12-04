@@ -3,8 +3,7 @@ import { ref, computed, watch } from 'vue';
 import { useQuasar } from 'quasar';
 import { useUnitsStore } from 'src/stores/units';
 import { useSessionStore } from 'src/stores/session';
-import { getInspectorsByUnion } from 'src/utils/data';
-import { ahvazNeighborhoods } from 'src/utils/ahvazGis';
+import { ahvazNeighborhoods } from 'src/utils/ahvazNeighborhoods';
 import type { InspectorInfo, Mission, Unit } from 'src/types/asnaf';
 import {
   X,
@@ -134,7 +133,22 @@ watch(selectedNeighborhood, (placeName) => {
 
 // بازرسان واجد شرایط strictly مطابق با اتحادیه صنف
 const eligibleInspectors = computed<InspectorInfo[]>(() => {
-  return getInspectorsByUnion(selectedUnion.value);
+  const unionName = selectedUnion.value;
+  return unitsStore.inspectors
+    .filter(
+      (ins) =>
+        !unionName ||
+        !ins.unionName ||
+        ins.unionName.includes(unionName) ||
+        unionName.includes(ins.unionName),
+    )
+    .map((ins, idx) => ({
+      id: ins.inspectorId || idx + 1,
+      name: ins.fullName || 'بازرس',
+      union: ins.unionName || unionName,
+      region: 'اهواز',
+      mobile: ins.phoneNumber || '',
+    }));
 });
 
 // انتخاب پیش‌فرض بازرس با تغییر اتحادیه

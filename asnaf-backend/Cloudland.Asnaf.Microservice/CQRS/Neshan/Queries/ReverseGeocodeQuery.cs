@@ -1,0 +1,6 @@
+using Cloudland.Asnaf.DTO;
+using MediatR;
+
+namespace Cloudland.Asnaf.Microservice.CQRS.Neshan.Queries;
+
+public sealed record ReverseGeocodeQuery(double Latitude, double Longitude) : IRequest<NeshanReverseResultDTO?>;

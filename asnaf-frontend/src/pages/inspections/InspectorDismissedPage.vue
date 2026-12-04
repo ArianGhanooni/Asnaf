@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue';
+import { ref, computed, watch, onMounted } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import { useQuasar } from 'quasar';
 import { useUnitsStore } from 'src/stores/units';
@@ -33,13 +33,13 @@ const sessionStore = useSessionStore();
 const isUnion = computed(() => sessionStore.session?.role === 'union');
 const isStaff = computed(() => {
   const role = sessionStore.session?.role;
-  return role === 'general' || role === 'union' || role === 'admin';
+  return role === 'general' || role === 'union' || role === 'admin' || role === 'bossRoom' || role === 'room';
 });
 
-// مهلت منع پیگیری (۱ ماهه یا ۳ ماهه)
-const currentDuration = computed<'1m' | '3m'>(() => {
-  if (isUnion.value) return '3m';
-  return route.query.duration === '1m' ? '1m' : '3m';
+// مهلت منع پیگیری (۱ ماهه یا ۲ ماهه)
+const currentDuration = computed<'1m' | '2m'>(() => {
+  if (isUnion.value) return '2m';
+  return route.query.duration === '1m' ? '1m' : '2m';
 });
 
 const searchQuery = ref('');
@@ -54,24 +54,93 @@ watch(
   { immediate: true }
 );
 
-// واحدهای دارای منع پیگیری
+onMounted(async () => {
+  await Promise.allSettled([unitsStore.fetchUnits(), unitsStore.fetchMissions()]);
+});
+
+const allowed2mStatuses = new Set([
+  'new_inspection',
+  'regional_assigned',
+  'field_inspection',
+  'warning_72h',
+  'warning_1',
+  'warning',
+  'amaken_secondary',
+  'warning_2',
+  'readySeal',
+  'seal_ordered',
+  'seal_requested',
+  'dismissed',
+]);
+
+function hasPrior2MonthDismissal(u: Unit): boolean {
+  if (u.status === 'dismissed' && u.dismissalDuration !== '1m') return true;
+  if (u.dismissalDuration === '2m' || u.dismissalDuration === '3m') return true;
+  if (
+    u.notes &&
+    (u.notes.includes('۲ ماه') ||
+      u.notes.includes('2 ماه') ||
+      u.notes.includes('2m') ||
+      u.notes.includes('پیش‌نویس منع پیگیری'))
+  ) {
+    return true;
+  }
+
+  const relatedMission = unitsStore.missions.find(
+    (m) =>
+      (u.backendId && m.shopId && m.shopId === u.backendId) ||
+      (u.missionId && (m.backendId === u.missionId || String(m.id) === u.missionId)),
+  );
+  if (
+    relatedMission?.traces?.some(
+      (t) => t.missionStatus === 'dismissed' || (t.desc && t.desc.includes('۲ ماه')),
+    )
+  ) {
+    return true;
+  }
+
+  const nid = u.nationalId?.trim();
+  if (!nid) return false;
+
+  return unitsStore.units.some(
+    (other) =>
+      other.nationalId?.trim() === nid &&
+      ((other.status === 'dismissed' && other.dismissalDuration !== '1m') ||
+        other.dismissalDuration === '2m' ||
+        other.dismissalDuration === '3m'),
+  );
+}
+
+function isCandidateForDismissal(u: Unit, dur: '1m' | '2m'): boolean {
+  // واحد صنفی پلمپ‌شده مجاز به دریافت منع پیگیری نیست و تنها می‌تواند فک پلمپ بگیرد
+  if (u.status === 'sealed') return false;
+  if (['vacated', 'licensed', 'unsealed', 'completed', 'done'].includes(u.status)) return false;
+
+  if (dur === '1m') {
+    // منع پیگیری ۱ ماهه تنها زمانی مجاز است که متصدی از قبل منع پیگیری ۲ ماهه گرفته باشد
+    return u.dismissalDuration === '1m' || hasPrior2MonthDismissal(u);
+  }
+
+  return allowed2mStatuses.has(u.status) && u.dismissalDuration !== '1m';
+}
+
+// واحدهای واجد شرایط / دارای منع پیگیری
 const dismissedUnits = computed<Unit[]>(() => {
   const userOrg = sessionStore.session?.org || '';
   const dur = currentDuration.value;
 
   return unitsStore.units
-    .filter((u) => u.status === 'dismissed')
-    .filter((u) => {
-      // فیلتر بر اساس مهلت (۱ ماه یا ۳ ماه)
-      if (dur === '1m') {
-        return u.dismissalDuration === '1m';
-      }
-      return u.dismissalDuration === '3m' || !u.dismissalDuration;
-    })
+    .filter((u) => isCandidateForDismissal(u, dur))
     .filter((u) => {
       // فیلتر دسترسی سازمانی برای اتحادیه‌ها
-      if (!isUnion.value || !userOrg) return true;
-      return u.union.includes(userOrg) || userOrg.includes(u.union) || u.union.includes('نانوایان');
+      if (!isUnion.value) return true;
+      const userUnionId = sessionStore.session?.unionId;
+      if (userUnionId && u.unionId) {
+        return u.unionId.toLowerCase() === userUnionId.toLowerCase();
+      }
+      if (!userOrg) return false;
+      const cleanOrg = userOrg.replace(/اتحادیه|صنفی|اهواز|استان خوزستان/g, '').trim();
+      return u.union.includes(cleanOrg) || cleanOrg.includes(u.union);
     });
 });
 
@@ -203,8 +272,16 @@ function confirmRegistrationLetter(): void {
     : `ثبت نامه ثبتی شماره ${letterNumber}${fileStatus}`;
 
   unitsStore.updateUnit(u.id, {
+    status: 'dismissed',
+    dismissalDuration: '1m',
     notes: updatedNotes,
   });
+
+  (unitsStore as any).syncShopTraceToMission?.(
+    u.id,
+    'dismissed',
+    `ثبت نامه ثبتی شماره ${letterNumber}${fileStatus}`,
+  );
 
   unitsStore.addAudit(
     inspectorName,
@@ -229,7 +306,9 @@ function confirmRegistrationLetter(): void {
     <!-- Header with Stage Title -->
     <div class="stage-header-row">
       <div class="stage-title-wrap">
-        <h1 class="stage-title">منع پیگیری واحدهای صنفی</h1>
+        <h1 class="stage-title">
+          {{ currentDuration === '1m' ? 'منع پیگیری و مصالحه (مهلت ۱ ماهه)' : 'منع پیگیری و مصالحه (مهلت ۲ ماهه)' }}
+        </h1>
       </div>
     </div>
 
@@ -259,8 +338,8 @@ function confirmRegistrationLetter(): void {
             <h3 class="unit-name">{{ u.name }}</h3>
             <span class="unit-union">{{ u.union }}</span>
           </div>
-          <span class="duration-tag" :class="currentDuration === '1m' ? 'is-1m' : 'is-3m'">
-            {{ currentDuration === '1m' ? '۱ ماهه' : '۳ ماهه' }}
+          <span class="duration-tag" :class="currentDuration === '1m' ? 'is-1m' : 'is-2m'">
+            {{ currentDuration === '1m' ? '۱ ماهه' : '۲ ماهه' }}
           </span>
         </div>
 
@@ -268,10 +347,6 @@ function confirmRegistrationLetter(): void {
           <div class="info-row">
             <User class="icon-xs text-muted" />
             <span>متصدی: <strong>{{ u.operator }}</strong> (کدملی: {{ fa(u.nationalId) }})</span>
-          </div>
-          <div class="info-row">
-            <Calendar class="icon-xs text-muted" />
-            <span>تاریخ تولد متصدی: {{ u.birthDate ? fa(u.birthDate) : '—' }}</span>
           </div>
           <div class="info-row">
             <Phone class="icon-xs text-muted" />
@@ -291,7 +366,7 @@ function confirmRegistrationLetter(): void {
           </div>
         </div>
 
-        <!-- Action Buttons (ویرایش متصدی + پیش‌نویس نامه منع پیگیری برای ۳ ماهه + ثبت نامه ثبتی برای ۱ ماهه) -->
+        <!-- Action Buttons (ویرایش متصدی + پیش‌نویس نامه منع پیگیری برای ۲ ماهه + ثبت نامه ثبتی برای ۱ ماهه) -->
         <div class="unit-actions">
           <button
             type="button"
@@ -304,7 +379,7 @@ function confirmRegistrationLetter(): void {
           </button>
 
           <button
-            v-if="currentDuration === '3m'"
+            v-if="currentDuration === '2m'"
             type="button"
             class="action-btn-primary"
             @click.stop="handleOpenDraft(u)"
@@ -318,7 +393,10 @@ function confirmRegistrationLetter(): void {
             v-if="currentDuration === '1m'"
             type="button"
             class="action-btn-success"
-            @click.stop="handleOpenRegistrationModal(u)"
+            :disabled="!hasPrior2MonthDismissal(u)"
+            :class="{ 'is-disabled': !hasPrior2MonthDismissal(u) }"
+            :title="!hasPrior2MonthDismissal(u) ? 'منع پیگیری ۱ ماهه صرفاً پس از اعطای منع پیگیری ۲ ماهه قبلی امکان‌پذیر است.' : undefined"
+            @click.stop="hasPrior2MonthDismissal(u) && handleOpenRegistrationModal(u)"
             data-testid="register-letter-btn"
           >
             <UploadCloud class="icon-xs" />
@@ -337,7 +415,6 @@ function confirmRegistrationLetter(): void {
               <tr>
                 <th class="th-unit">نام واحد صنفی و اتحادیه</th>
                 <th class="th-operator">متصدی و کدملی</th>
-                <th class="th-birth">تاریخ تولد</th>
                 <th class="th-phone">شماره همراه</th>
                 <th class="th-address">نشانی و منطقه</th>
                 <th class="th-violation">علت بازرسی</th>
@@ -368,10 +445,6 @@ function confirmRegistrationLetter(): void {
                     </div>
                   </td>
 
-                  <!-- تاریخ تولد متصدی (وسط‌چین) -->
-                  <td class="td-birth">
-                    <span class="birth-date-text">{{ u.birthDate ? fa(u.birthDate) : '—' }}</span>
-                  </td>
 
                   <!-- شماره همراه (وسط‌چین) -->
                   <td class="td-phone">
@@ -415,9 +488,9 @@ function confirmRegistrationLetter(): void {
                         </q-tooltip>
                       </button>
 
-                      <!-- ۲. پیش‌نویس نامه منع پیگیری (فقط برای مهلت ۳ ماهه) -->
+                      <!-- ۲. پیش‌نویس نامه منع پیگیری (فقط برای مهلت ۲ ماهه) -->
                       <button
-                        v-if="currentDuration === '3m'"
+                        v-if="currentDuration === '2m'"
                         type="button"
                         class="tbl-btn tbl-btn-draft"
                         @click="handleOpenDraft(u)"
@@ -435,35 +508,28 @@ function confirmRegistrationLetter(): void {
                         v-if="currentDuration === '1m'"
                         type="button"
                         class="tbl-btn tbl-btn-upload"
-                        @click="handleOpenRegistrationModal(u)"
+                        :disabled="!hasPrior2MonthDismissal(u)"
+                        :class="{ 'is-disabled': !hasPrior2MonthDismissal(u) }"
+                        @click="hasPrior2MonthDismissal(u) && handleOpenRegistrationModal(u)"
                         data-testid="tbl-register-letter-btn"
                         aria-label="ثبت و بارگذاری نامه ثبتی"
                       >
                         <UploadCloud class="icon-xs" />
                         <q-tooltip class="action-tooltip" anchor="top middle" self="bottom middle" :offset="[0, 6]">
-                          ثبت و بارگذاری نامه ثبتی
+                          {{
+                            hasPrior2MonthDismissal(u)
+                              ? 'ثبت و بارگذاری نامه ثبتی (منع پیگیری ۱ ماهه)'
+                              : 'منع پیگیری ۱ ماهه صرفاً پس از اعطای منع پیگیری ۲ ماهه قبلی امکان‌پذیر است.'
+                          }}
                         </q-tooltip>
                       </button>
-                    </div>
-                  </td>
-                </tr>
-
-                <!-- سطر فیلد توضیحات در زیر رکورد مربوطه -->
-                <tr
-                  :class="['table-notes-row', { 'is-selected': u.id === selectedUnitId }]"
-                  @click="handleSelectUnit(u)"
-                >
-                  <td colspan="7" class="td-notes-sub">
-                    <div class="notes-sub-inner">
-                      <span class="notes-sub-label">توضیحات:</span>
-                      <span class="notes-sub-content">{{ u.notes || 'توضیحی برای این پرونده ثبت نشده است.' }}</span>
                     </div>
                   </td>
                 </tr>
               </template>
 
               <tr v-if="filteredUnits.length === 0">
-                <td colspan="7" class="empty-table-state">
+                <td colspan="6" class="empty-table-state">
                   هیچ پرونده منع پیگیری‌ای مطابق جستجو یافت نشد.
                 </td>
               </tr>
@@ -767,6 +833,15 @@ function confirmRegistrationLetter(): void {
 </template>
 
 <style scoped lang="scss">
+.action-btn-success:disabled,
+.action-btn-success.is-disabled,
+.tbl-btn-upload:disabled,
+.tbl-btn-upload.is-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  filter: grayscale(1);
+}
+
 .stage-page-container {
   display: flex;
   flex-direction: column;
@@ -899,6 +974,7 @@ function confirmRegistrationLetter(): void {
       color: var(--primary);
     }
 
+    &.is-2m,
     &.is-3m {
       background-color: oklch(from #d97706 l c h / 10%);
       color: #b45309;

@@ -5,8 +5,8 @@
       "DownstreamScheme": "http",
       "DownstreamHostAndPorts": [
         {
-          "Host": "localhost",
-          "Port": 6702
+          "Host": "${AUTH_SERVICE_HOST}",
+          "Port": ${AUTH_SERVICE_PORT}
         }
       ],
       "UpstreamPathTemplate": "/Auth",
@@ -15,12 +15,70 @@
       ]
     },
     {
+      "DownstreamPathTemplate": "/api/v1/Auth/Roles",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "${AUTH_SERVICE_HOST}",
+          "Port": ${AUTH_SERVICE_PORT}
+        }
+      ],
+      "UpstreamPathTemplate": "/Auth/Roles",
+      "UpstreamHttpMethod": [
+        "Get"
+      ]
+    },
+    {
+      "DownstreamPathTemplate": "/api/v1/Auth/Roles/{everything}",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "${AUTH_SERVICE_HOST}",
+          "Port": ${AUTH_SERVICE_PORT}
+        }
+      ],
+      "UpstreamPathTemplate": "/Auth/Roles/{everything}",
+      "UpstreamHttpMethod": [
+        "Get"
+      ]
+    },
+    {
+      "DownstreamPathTemplate": "/api/v1/Captcha/Generate",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "${AUTH_SERVICE_HOST}",
+          "Port": ${AUTH_SERVICE_PORT}
+        }
+      ],
+      "UpstreamPathTemplate": "/Captcha/Generate",
+      "UpstreamHttpMethod": [
+        "Get",
+        "Head"
+      ]
+    },
+    {
+      "DownstreamPathTemplate": "/api/v1/Captcha/Generate",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "${AUTH_SERVICE_HOST}",
+          "Port": ${AUTH_SERVICE_PORT}
+        }
+      ],
+      "UpstreamPathTemplate": "/api/v1/Captcha/Generate",
+      "UpstreamHttpMethod": [
+        "Get",
+        "Head"
+      ]
+    },
+    {
       "DownstreamPathTemplate": "/api/v1/UserManagement/AddUser",
       "DownstreamScheme": "http",
       "DownstreamHostAndPorts": [
         {
-          "Host": "localhost",
-          "Port": 6702
+          "Host": "${AUTH_SERVICE_HOST}",
+          "Port": ${AUTH_SERVICE_PORT}
         }
       ],
       "UpstreamPathTemplate": "/Register",
@@ -33,8 +91,8 @@
       "DownstreamScheme": "http",
       "DownstreamHostAndPorts": [
         {
-          "Host": "localhost",
-          "Port": 6702
+          "Host": "${AUTH_SERVICE_HOST}",
+          "Port": ${AUTH_SERVICE_PORT}
         }
       ],
       "UpstreamPathTemplate": "/AuthWithTwoFactor",
@@ -47,8 +105,8 @@
       "DownstreamScheme": "http",
       "DownstreamHostAndPorts": [
         {
-          "Host": "localhost",
-          "Port": 6702
+          "Host": "${AUTH_SERVICE_HOST}",
+          "Port": ${AUTH_SERVICE_PORT}
         }
       ],
       "UpstreamPathTemplate": "/ChangePasswordRequired",
@@ -61,8 +119,8 @@
       "DownstreamScheme": "http",
       "DownstreamHostAndPorts": [
         {
-          "Host": "localhost",
-          "Port": 6702
+          "Host": "${AUTH_SERVICE_HOST}",
+          "Port": ${AUTH_SERVICE_PORT}
         }
       ],
       "UpstreamPathTemplate": "/me/{everything}",
@@ -78,8 +136,8 @@
       "DownstreamScheme": "http",
       "DownstreamHostAndPorts": [
         {
-          "Host": "localhost",
-          "Port": 6702
+          "Host": "${AUTH_SERVICE_HOST}",
+          "Port": ${AUTH_SERVICE_PORT}
         }
       ],
       "UpstreamPathTemplate": "/Auth/ListOfUsers",
@@ -95,8 +153,8 @@
       "DownstreamScheme": "http",
       "DownstreamHostAndPorts": [
         {
-          "Host": "localhost",
-          "Port": 6702
+          "Host": "${AUTH_SERVICE_HOST}",
+          "Port": ${AUTH_SERVICE_PORT}
         }
       ],
       "UpstreamPathTemplate": "/Auth/ListOfUsers/{everything}",
@@ -112,8 +170,8 @@
       "DownstreamScheme": "http",
       "DownstreamHostAndPorts": [
         {
-          "Host": "localhost",
-          "Port": 6702
+          "Host": "${AUTH_SERVICE_HOST}",
+          "Port": ${AUTH_SERVICE_PORT}
         }
       ],
       "UpstreamPathTemplate": "/Auth/Logout",
@@ -128,12 +186,29 @@
       "DangerousAcceptAnyServerCertificateValidator": true
     },
     {
+      "DownstreamPathTemplate": "/api/v1/Auth/RenewToken",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "${AUTH_SERVICE_HOST}",
+          "Port": ${AUTH_SERVICE_PORT}
+        }
+      ],
+      "UpstreamPathTemplate": "/Auth/RenewToken",
+      "UpstreamHttpMethod": [
+        "POST"
+      ],
+      "AuthenticationOptions": {
+        "AuthenticationProviderKey": "Bearer"
+      }
+    },
+    {
       "DownstreamPathTemplate": "/api/v1/UserManagement",
       "DownstreamScheme": "http",
       "DownstreamHostAndPorts": [
         {
-          "Host": "localhost",
-          "Port": 6702
+          "Host": "${AUTH_SERVICE_HOST}",
+          "Port": ${AUTH_SERVICE_PORT}
         }
       ],
       "UpstreamPathTemplate": "/UserManagement",
@@ -154,8 +229,8 @@
       "DownstreamScheme": "http",
       "DownstreamHostAndPorts": [
         {
-          "Host": "localhost",
-          "Port": 6702
+          "Host": "${AUTH_SERVICE_HOST}",
+          "Port": ${AUTH_SERVICE_PORT}
         }
       ],
       "UpstreamPathTemplate": "/UserManagement/{everything}",
@@ -176,8 +251,8 @@
       "DownstreamScheme": "http",
       "DownstreamHostAndPorts": [
         {
-          "Host": "localhost",
-          "Port": 6703
+          "Host": "${APPMGMT_SERVICE_HOST}",
+          "Port": ${APPMGMT_SERVICE_PORT}
         }
       ],
       "UpstreamPathTemplate": "/Constant",
@@ -198,8 +273,8 @@
       "DownstreamScheme": "http",
       "DownstreamHostAndPorts": [
         {
-          "Host": "localhost",
-          "Port": 6703
+          "Host": "${APPMGMT_SERVICE_HOST}",
+          "Port": ${APPMGMT_SERVICE_PORT}
         }
       ],
       "UpstreamPathTemplate": "/Constant/{everything}",
@@ -215,12 +290,72 @@
       }
     },
     {
+      "DownstreamPathTemplate": "/api/v1/Users",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "${ASNAF_SERVICE_HOST}",
+          "Port": ${ASNAF_SERVICE_PORT}
+        }
+      ],
+      "UpstreamPathTemplate": "/Users",
+      "UpstreamHttpMethod": [
+        "GET"
+      ],
+      "AuthenticationOptions": {
+        "AuthenticationProviderKey": "Bearer"
+      }
+    },
+    {
+      "DownstreamPathTemplate": "/api/v1/Users",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "${ASNAF_SERVICE_HOST}",
+          "Port": ${ASNAF_SERVICE_PORT}
+        }
+      ],
+      "UpstreamPathTemplate": "/Users",
+      "UpstreamHttpMethod": [
+        "POST",
+        "PUT",
+        "DELETE",
+        "PATCH",
+        "OPTIONS"
+      ],
+      "AuthenticationOptions": {
+        "AuthenticationProviderKey": "Bearer"
+      }
+    },
+    {
+      "DownstreamPathTemplate": "/api/v1/Users/{everything}",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "${ASNAF_SERVICE_HOST}",
+          "Port": ${ASNAF_SERVICE_PORT}
+        }
+      ],
+      "UpstreamPathTemplate": "/Users/{everything}",
+      "UpstreamHttpMethod": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "PATCH",
+        "OPTIONS"
+      ],
+      "AuthenticationOptions": {
+        "AuthenticationProviderKey": "Bearer"
+      }
+    },
+    {
       "DownstreamPathTemplate": "/api/v1/ConstantPermission",
       "DownstreamScheme": "http",
       "DownstreamHostAndPorts": [
         {
-          "Host": "localhost",
-          "Port": 6703
+          "Host": "${APPMGMT_SERVICE_HOST}",
+          "Port": ${APPMGMT_SERVICE_PORT}
         }
       ],
       "UpstreamPathTemplate": "/ConstantPermission",
@@ -241,8 +376,8 @@
       "DownstreamScheme": "http",
       "DownstreamHostAndPorts": [
         {
-          "Host": "localhost",
-          "Port": 6703
+          "Host": "${APPMGMT_SERVICE_HOST}",
+          "Port": ${APPMGMT_SERVICE_PORT}
         }
       ],
       "UpstreamPathTemplate": "/ConstantPermission/{everything}",
@@ -263,8 +398,8 @@
       "DownstreamScheme": "http",
       "DownstreamHostAndPorts": [
         {
-          "Host": "localhost",
-          "Port": 20002
+          "Host": "${STORAGE_SERVICE_HOST}",
+          "Port": ${STORAGE_SERVICE_PORT}
         }
       ],
       "UpstreamPathTemplate": "/buckets-objects",
@@ -285,8 +420,8 @@
       "DownstreamScheme": "http",
       "DownstreamHostAndPorts": [
         {
-          "Host": "localhost",
-          "Port": 20002
+          "Host": "${STORAGE_SERVICE_HOST}",
+          "Port": ${STORAGE_SERVICE_PORT}
         }
       ],
       "UpstreamPathTemplate": "/buckets-objects/{everything}",
@@ -296,6 +431,380 @@
         "PUT",
         "DELETE",
         "PATCH",
+        "OPTIONS"
+      ],
+      "AuthenticationOptions": {
+        "AuthenticationProviderKey": "Bearer"
+      }
+    },
+    {
+      "DownstreamPathTemplate": "/api/v1/Unions",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "${ASNAF_SERVICE_HOST}",
+          "Port": ${ASNAF_SERVICE_PORT}
+        }
+      ],
+      "UpstreamPathTemplate": "/Unions",
+      "UpstreamHttpMethod": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "PATCH",
+        "OPTIONS"
+      ],
+      "AuthenticationOptions": {
+        "AuthenticationProviderKey": "Bearer"
+      }
+    },
+    {
+      "DownstreamPathTemplate": "/api/v1/Unions/{everything}",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "${ASNAF_SERVICE_HOST}",
+          "Port": ${ASNAF_SERVICE_PORT}
+        }
+      ],
+      "UpstreamPathTemplate": "/Unions/{everything}",
+      "UpstreamHttpMethod": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "PATCH",
+        "OPTIONS"
+      ],
+      "AuthenticationOptions": {
+        "AuthenticationProviderKey": "Bearer"
+      }
+    },
+    {
+      "DownstreamPathTemplate": "/api/v1/UserUnions",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "${ASNAF_SERVICE_HOST}",
+          "Port": ${ASNAF_SERVICE_PORT}
+        }
+      ],
+      "UpstreamPathTemplate": "/UserUnions",
+      "UpstreamHttpMethod": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "PATCH",
+        "OPTIONS"
+      ],
+      "AuthenticationOptions": {
+        "AuthenticationProviderKey": "Bearer"
+      }
+    },
+    {
+      "DownstreamPathTemplate": "/api/v1/UserUnions/{everything}",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "${ASNAF_SERVICE_HOST}",
+          "Port": ${ASNAF_SERVICE_PORT}
+        }
+      ],
+      "UpstreamPathTemplate": "/UserUnions/{everything}",
+      "UpstreamHttpMethod": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "PATCH",
+        "OPTIONS"
+      ],
+      "AuthenticationOptions": {
+        "AuthenticationProviderKey": "Bearer"
+      }
+    },
+    {
+      "DownstreamPathTemplate": "/api/v1/Profile",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "${ASNAF_SERVICE_HOST}",
+          "Port": ${ASNAF_SERVICE_PORT}
+        }
+      ],
+      "UpstreamPathTemplate": "/Profile",
+      "UpstreamHttpMethod": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "PATCH",
+        "OPTIONS"
+      ],
+      "AuthenticationOptions": {
+        "AuthenticationProviderKey": "Bearer"
+      }
+    },
+    {
+      "DownstreamPathTemplate": "/api/v1/Profile/{everything}",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "${ASNAF_SERVICE_HOST}",
+          "Port": ${ASNAF_SERVICE_PORT}
+        }
+      ],
+      "UpstreamPathTemplate": "/Profile/{everything}",
+      "UpstreamHttpMethod": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "PATCH",
+        "OPTIONS"
+      ],
+      "AuthenticationOptions": {
+        "AuthenticationProviderKey": "Bearer"
+      }
+    },
+    {
+      "DownstreamPathTemplate": "/api/v1/neshan/{everything}",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "${ASNAF_SERVICE_HOST}",
+          "Port": ${ASNAF_SERVICE_PORT}
+        }
+      ],
+      "UpstreamPathTemplate": "/api/v1/neshan/{everything}",
+      "UpstreamHttpMethod": [
+        "GET",
+        "OPTIONS"
+      ],
+      "AuthenticationOptions": {
+        "AuthenticationProviderKey": "Bearer"
+      }
+    },
+    {
+      "DownstreamPathTemplate": "/api/v1/neshan/{everything}",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "${ASNAF_SERVICE_HOST}",
+          "Port": ${ASNAF_SERVICE_PORT}
+        }
+      ],
+      "UpstreamPathTemplate": "/neshan/{everything}",
+      "UpstreamHttpMethod": [
+        "GET",
+        "OPTIONS"
+      ],
+      "AuthenticationOptions": {
+        "AuthenticationProviderKey": "Bearer"
+      }
+    },
+    {
+      "DownstreamPathTemplate": "/api/v1/Shops",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "${ASNAF_SERVICE_HOST}",
+          "Port": ${ASNAF_SERVICE_PORT}
+        }
+      ],
+      "UpstreamPathTemplate": "/Shops",
+      "UpstreamHttpMethod": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "PATCH",
+        "OPTIONS"
+      ],
+      "AuthenticationOptions": {
+        "AuthenticationProviderKey": "Bearer"
+      }
+    },
+    {
+      "DownstreamPathTemplate": "/api/v1/Shops/{everything}",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "${ASNAF_SERVICE_HOST}",
+          "Port": ${ASNAF_SERVICE_PORT}
+        }
+      ],
+      "UpstreamPathTemplate": "/Shops/{everything}",
+      "UpstreamHttpMethod": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "PATCH",
+        "OPTIONS"
+      ],
+      "AuthenticationOptions": {
+        "AuthenticationProviderKey": "Bearer"
+      }
+    },
+    {
+      "DownstreamPathTemplate": "/api/v1/Missions",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "${ASNAF_SERVICE_HOST}",
+          "Port": ${ASNAF_SERVICE_PORT}
+        }
+      ],
+      "UpstreamPathTemplate": "/Missions",
+      "UpstreamHttpMethod": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "PATCH",
+        "OPTIONS"
+      ],
+      "AuthenticationOptions": {
+        "AuthenticationProviderKey": "Bearer"
+      }
+    },
+    {
+      "DownstreamPathTemplate": "/api/v1/Missions/{everything}",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "${ASNAF_SERVICE_HOST}",
+          "Port": ${ASNAF_SERVICE_PORT}
+        }
+      ],
+      "UpstreamPathTemplate": "/Missions/{everything}",
+      "UpstreamHttpMethod": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "PATCH",
+        "OPTIONS"
+      ],
+      "AuthenticationOptions": {
+        "AuthenticationProviderKey": "Bearer"
+      }
+    },
+    {
+      "DownstreamPathTemplate": "/api/v1/Inspectors",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "${ASNAF_SERVICE_HOST}",
+          "Port": ${ASNAF_SERVICE_PORT}
+        }
+      ],
+      "UpstreamPathTemplate": "/Inspectors",
+      "UpstreamHttpMethod": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "PATCH",
+        "OPTIONS"
+      ],
+      "AuthenticationOptions": {
+        "AuthenticationProviderKey": "Bearer"
+      }
+    },
+    {
+      "DownstreamPathTemplate": "/api/v1/Inspectors/{everything}",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "${ASNAF_SERVICE_HOST}",
+          "Port": ${ASNAF_SERVICE_PORT}
+        }
+      ],
+      "UpstreamPathTemplate": "/Inspectors/{everything}",
+      "UpstreamHttpMethod": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE",
+        "PATCH",
+        "OPTIONS"
+      ],
+      "AuthenticationOptions": {
+        "AuthenticationProviderKey": "Bearer"
+      }
+    },
+    {
+      "DownstreamPathTemplate": "/api/v1/DashboardStats",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "${ASNAF_SERVICE_HOST}",
+          "Port": ${ASNAF_SERVICE_PORT}
+        }
+      ],
+      "UpstreamPathTemplate": "/DashboardStats",
+      "UpstreamHttpMethod": [
+        "GET",
+        "OPTIONS"
+      ],
+      "AuthenticationOptions": {
+        "AuthenticationProviderKey": "Bearer"
+      }
+    },
+    {
+      "DownstreamPathTemplate": "/api/v1/DashboardStats/{everything}",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "${ASNAF_SERVICE_HOST}",
+          "Port": ${ASNAF_SERVICE_PORT}
+        }
+      ],
+      "UpstreamPathTemplate": "/DashboardStats/{everything}",
+      "UpstreamHttpMethod": [
+        "GET",
+        "OPTIONS"
+      ],
+      "AuthenticationOptions": {
+        "AuthenticationProviderKey": "Bearer"
+      }
+    },
+    {
+      "DownstreamPathTemplate": "/api/v1/Sms",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "${ASNAF_SERVICE_HOST}",
+          "Port": ${ASNAF_SERVICE_PORT}
+        }
+      ],
+      "UpstreamPathTemplate": "/Sms",
+      "UpstreamHttpMethod": [
+        "GET",
+        "POST",
+        "OPTIONS"
+      ],
+      "AuthenticationOptions": {
+        "AuthenticationProviderKey": "Bearer"
+      }
+    },
+    {
+      "DownstreamPathTemplate": "/api/v1/Sms/{everything}",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [
+        {
+          "Host": "${ASNAF_SERVICE_HOST}",
+          "Port": ${ASNAF_SERVICE_PORT}
+        }
+      ],
+      "UpstreamPathTemplate": "/Sms/{everything}",
+      "UpstreamHttpMethod": [
+        "GET",
+        "POST",
         "OPTIONS"
       ],
       "AuthenticationOptions": {

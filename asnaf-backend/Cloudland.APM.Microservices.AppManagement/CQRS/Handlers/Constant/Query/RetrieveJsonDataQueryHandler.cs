@@ -7,7 +7,7 @@ using EntityFrameworkCore.UnitOfWork.Interfaces;
 using MassTransit;
 using MediatR;
 using Microsoft.Extensions.Caching.Distributed;
-using Nest;
+using Elastic.Clients.Elasticsearch;
 using Raven.Client.Documents.Session;
 
 namespace Cloudland.APM.Microservices.AppManagement.CQRS.Handlers.Constant.Query;
@@ -18,7 +18,7 @@ public sealed class RetrieveJsonDataQueryHandler(
     EntityFrameworkCore.Repository.Interfaces.IRepository<Cloudland.APM.Models.Constant> _repository,
     IMapper mapper,
     IPublishEndpoint publishEndpoint,
-    IElasticClient elasticClient,
+    ElasticsearchClient elasticClient,
     IDistributedCache distributedCache,
     IHttpContextAccessor httpContextAccessor,
     IAsyncDocumentSession dbSession,
@@ -31,7 +31,18 @@ public sealed class RetrieveJsonDataQueryHandler(
     {
         if (string.IsNullOrEmpty(request.NodeType))
             throw new ArgumentException("Node type cannot be null or empty.", nameof(request));
-        
+
+        if (string.Equals(request.NodeType, "CUSTOM_ZONES_GEOJSON", StringComparison.OrdinalIgnoreCase))
+        {
+            var rawQuery = _repository.SingleResultQuery()
+                .AndFilter(item => item.Id == request.NodeId);
+            var rawConstant = await _repository.SingleOrDefaultAsync(rawQuery, cancellationToken);
+            if (rawConstant == null || string.IsNullOrWhiteSpace(rawConstant.JsonData))
+                return Array.Empty<object>();
+
+            return Newtonsoft.Json.Linq.JToken.Parse(rawConstant.JsonData);
+        }
+
         var dtoTypeName = dtoTypeService.ConvertToDtoTypeName(request.NodeType);
 
         if (!dtoTypeService.DtoTypeMap.TryGetValue(dtoTypeName, out var dtoType))

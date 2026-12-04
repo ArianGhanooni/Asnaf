@@ -44,7 +44,6 @@ const inspectorsList = [
 const missionTypes = [
   'بازرسی نوبتی و ادواری',
   'گشت مشترک با اداره نظارت بر اماکن عمومی',
-  'رسیدگی فوری به شکایت مردمی (سیمبا)',
   'پایش هوشمند قیمت‌ها و اقلام تنظیم بازار',
   'نظارت تخصصی بر سهمیه آرد و نان',
   'بازرسی تطبیق پروانه کسب (ماده ۲۷)',
@@ -124,7 +123,6 @@ function submit(): void {
       type: selectedType.value,
       priority: selectedPriority.value,
       union: 'اتحادیه خواربار و سوپرمارکت',
-      source: 'routine_inspection',
     };
     if (targetUnitName.value.trim()) {
       payload.targetUnit = targetUnitName.value.trim();

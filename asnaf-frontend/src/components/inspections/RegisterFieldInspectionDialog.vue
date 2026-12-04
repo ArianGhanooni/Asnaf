@@ -4,9 +4,19 @@ import { useQuasar } from 'quasar';
 import { useUnitsStore } from 'src/stores/units';
 import { useUnionsStore } from 'src/stores/unions';
 import { useSessionStore } from 'src/stores/session';
-import { ahvazNeighborhoods, placeCenterMap, AHVAZ_CENTER } from 'src/utils/ahvazGis';
-import AhvazLocationPickerMap from 'src/components/common/AhvazLocationPickerMap.vue';
-import type { Unit } from 'src/types/asnaf';
+import { useConstantsStore } from 'src/stores/constants';
+import { ahvazNeighborhoods, placeCenterMap, AHVAZ_CENTER } from 'src/utils/ahvazNeighborhoods';
+import NeshanLocationPickerMap from 'src/components/map/NeshanLocationPickerMap.vue';
+import RiskPill from 'src/components/gov/RiskPill.vue';
+import NonCoopBanner from 'src/components/gov/NonCoopBanner.vue';
+import AutoCompleteSelect from 'src/components/common/AutoCompleteSelect.vue';
+import { normalizeDigits } from 'src/utils/sharedValidators';
+import {
+  containsNoSignPhrase,
+  evaluateFuzzyRisk,
+  parseInspectionReasonMetadata,
+} from 'src/utils/fuzzyRiskEngine';
+import type { InspectionReasonMetadata, Unit } from 'src/types/asnaf';
 import { fa } from 'src/utils/fa';
 import {
   ClipboardCheck,
@@ -40,8 +50,9 @@ const $q = useQuasar();
 const unitsStore = useUnitsStore();
 const unionsStore = useUnionsStore();
 const sessionStore = useSessionStore();
+const constantsStore = useConstantsStore();
 
-// ۵۲ اتحادیه اهواز برای سلکت
+// اتحادیه‌های صنفی اهواز برای سلکت
 const unionOptions = computed(() => unionsStore.unions.map((u) => u.name));
 const filteredUnionOptions = ref<string[]>([]);
 
@@ -71,18 +82,13 @@ const regionsList = [
 
 const neighborhoodOptions = ahvazNeighborhoods.map((n) => n.name);
 
-const violationPresets = [
-  'فاقد پروانه کسب (ماده ۲۷ قانون نظام صنفی)',
-  'انقضای مدت اعتبار پروانه کسب و عدم تمدید',
-  'فعالیت در رسته صنفی غیرمجاز و مغایر با مجوز',
-  'عدم نصب نرخ‌نامه مصوب و عدم ارائه فاکتور رسمی',
-  'عدم رعایت ضوابط انتظامی و ممانعت از بازرسی',
-];
+const reasonOptions = ref<InspectionReasonMetadata[]>([]);
+const selectedReasonId = ref('');
 
 // Form fields
 const name = ref('');
 const noSign = ref(false);
-const selectedUnion = ref(props.initialUnion || 'اتحادیه خواربار و سوپرمارکت');
+const selectedUnion = ref(props.initialUnion || '');
 const region = ref('اهواز - منطقه ۲');
 const neighborhood = ref('کیانپارس');
 const addressDetail = ref('');
@@ -96,16 +102,62 @@ const firstName = ref('');
 const lastName = ref('');
 const nationalId = ref('');
 const mobile = ref('');
-const birthDate = ref('۱۳۶۸/۰۵/۱۵');
+const birthDate = ref('');
 
-// اخطار و بازرسی
-const violation = ref('فاقد پروانه کسب (ماده ۲۷ قانون نظام صنفی)');
+// اخطار و بازرسی + شاخص‌های ریسک فازی
+const violation = ref('');
 const customViolation = ref('');
 const warningNo = ref('');
+const hasLicense = ref(false);
 const nonCooperation = ref(false);
+const isWarningExpired = ref(false);
 const inspectorName = ref('');
 const notes = ref('');
 const isSubmitting = ref(false);
+
+const autoDetectedNoSign = computed(() =>
+  containsNoSignPhrase(name.value, unitsStore.fuzzyRiskSettings),
+);
+const effectiveNoSign = computed(() => noSign.value || autoDetectedNoSign.value);
+const liveRiskEvaluation = computed(() => {
+  const settings = unitsStore.fuzzyRiskSettings;
+  if (!settings) return null;
+  return evaluateFuzzyRisk(
+    {
+      noLicense: !hasLicense.value,
+      hasNonCooperation: nonCooperation.value,
+      hasNoSignboard: effectiveNoSign.value,
+      isWarningExpired: isWarningExpired.value,
+    },
+    settings,
+  );
+});
+
+async function loadInspectionReasons(): Promise<void> {
+  const items = await constantsStore.fetchChildrenByRootCode('INSPECTION_REASONS');
+  const parsed = items.map(parseInspectionReasonMetadata);
+  reasonOptions.value = parsed;
+  if (parsed.length > 0 && !selectedReasonId.value) {
+    const first = parsed[0];
+    if (first) {
+      applyReasonSelection(first.id);
+    }
+  }
+}
+
+function applyReasonSelection(reasonId: string): void {
+  selectedReasonId.value = reasonId;
+  const opt = reasonOptions.value.find((r) => r.id === reasonId);
+  if (!opt) return;
+  violation.value = opt.title;
+  hasLicense.value = !opt.defaultNoLicense;
+  if (opt.defaultNonCooperation) {
+    nonCooperation.value = true;
+  }
+  if (opt.defaultNoSign) {
+    noSign.value = true;
+  }
+}
 
 function handleLocationPicked(info: { latLng: [number, number]; neighborhood?: string | undefined; region?: string | undefined; x: number; y: number }): void {
   selectedCoords.value = info.latLng;
@@ -131,7 +183,16 @@ watch(
       if (props.initialUnion) {
         selectedUnion.value = props.initialUnion;
       }
+      if (unionsStore.unions.length === 0 && !unionsStore.loadingUnions) {
+        void unionsStore.fetchUnions().then(() => {
+          filteredUnionOptions.value = unionOptions.value;
+        });
+      }
       filteredUnionOptions.value = unionOptions.value;
+      void unitsStore.fetchFuzzyRiskSettings();
+      if (reasonOptions.value.length === 0) {
+        void loadInspectionReasons();
+      }
 
       // همگام‌سازی مختصات با محله جاری
       const center = placeCenterMap[neighborhood.value] ?? AHVAZ_CENTER;
@@ -173,8 +234,8 @@ function validateForm(): boolean {
     return false;
   }
   const cleanNatId = nationalId.value.trim();
-  if (!cleanNatId || cleanNatId.length !== 10 || !/^\d{10}$/.test(cleanNatId)) {
-    $q.notify({ type: 'warning', message: 'کد ملی متصدی باید دقیقاً ۱۰ رقم عددی باشد.', position: 'top' });
+  if (cleanNatId && (cleanNatId.length !== 10 || !/^\d{10}$/.test(cleanNatId))) {
+    $q.notify({ type: 'warning', message: 'کد ملی متصدی باید ۱۰ رقم عددی معتبر باشد.', position: 'top' });
     return false;
   }
   const cleanMobile = mobile.value.trim();
@@ -197,47 +258,112 @@ function handleClose(): void {
   emit('update:modelValue', false);
 }
 
-function handleSubmit(): void {
+async function handleSubmit(): Promise<void> {
   if (!validateForm()) return;
   isSubmitting.value = true;
 
   try {
-    const finalViolation = violation.value === 'سایر'
-      ? customViolation.value.trim() || 'تخلف صنفی'
-      : violation.value;
+    const selectedOpt = reasonOptions.value.find((r) => r.id === selectedReasonId.value);
+    const finalViolation =
+      violation.value === 'سایر'
+        ? customViolation.value.trim() || selectedOpt?.title || ''
+        : selectedOpt?.title || violation.value;
 
     const fullOperator = `${firstName.value.trim()} ${lastName.value.trim()}`;
     const fullAddress = `${region.value}، ${neighborhood.value}، ${addressDetail.value.trim()}`;
+    const cleanName = name.value.trim() || 'واحد صنفی فاقد تابلو';
 
-    const newUnit = unitsStore.registerFieldInspection({
-      name: name.value.trim() || 'واحد صنفی فاقد تابلو',
-      hasSign: !noSign.value,
-      operator: fullOperator,
-      nationalId: nationalId.value.trim(),
-      mobile: mobile.value.trim(),
-      birthDate: birthDate.value.trim(),
-      union: selectedUnion.value,
-      region: region.value,
-      address: fullAddress,
-      postalCode: postalCode.value.trim() || undefined,
-      violation: finalViolation,
-      warningNo: warningNo.value.trim(),
-      nonCooperation: nonCooperation.value,
-      notes: notes.value.trim() || undefined,
-      inspector: inspectorName.value.trim() || 'بازرس میدانی',
-      x: gisX.value,
-      y: gisY.value,
-    });
+    const matchingUnion = unionsStore.unions.find((u) => u.name === selectedUnion.value);
+    const resolvedUnionId = matchingUnion?.id || unionsStore.unions[0]?.id;
+    const matchingNeigh = ahvazNeighborhoods.find((n) => n.name === neighborhood.value);
+    const inspectorProfileId = sessionStore.session?.userId;
+
+    let emittedUnit: Unit | undefined;
+
+    if (resolvedUnionId) {
+      const createdMission = await unitsStore.registerFieldInspectionAsync({
+        name: cleanName,
+        hasSign: !effectiveNoSign.value,
+        operatorFirstName: firstName.value.trim(),
+        operatorLastName: lastName.value.trim(),
+        nationalId: nationalId.value.trim(),
+        mobile: mobile.value.trim(),
+        unionId: resolvedUnionId,
+        union: selectedUnion.value,
+        region: region.value,
+        address: fullAddress,
+        violation: finalViolation,
+        warningNo: warningNo.value.trim(),
+        nonCooperation: nonCooperation.value,
+        hasLicense: hasLicense.value,
+        hasNoSignboard: effectiveNoSign.value,
+        isWarningExpired: isWarningExpired.value,
+        inspectionReasonConstantId: selectedReasonId.value || undefined,
+        notes: notes.value.trim() || undefined,
+        inspector: inspectorName.value.trim() || 'بازرس میدانی',
+        inspectorBaseProfileId: inspectorProfileId,
+        latitude: selectedCoords.value[0],
+        longitude: selectedCoords.value[1],
+        neighborhoodConstantId: matchingNeigh?.constantId,
+        municipalDistrictConstantId: matchingNeigh?.regionConstantId,
+      });
+
+      emittedUnit =
+        unitsStore.units.find((u) => u.backendId === createdMission.shopId) ??
+        unitsStore.units[0];
+
+      if (createdMission.smsSent) {
+        $q.notify({
+          type: 'info',
+          message: 'پیامک ابلاغ سرکشی به شماره همراه متصدی ارسال شد.',
+          ...(createdMission.smsStatusMessage ? { caption: createdMission.smsStatusMessage } : {}),
+          position: 'top',
+          timeout: 4500,
+        });
+      } else if (createdMission.smsStatusMessage) {
+        $q.notify({
+          type: 'warning',
+          message: 'ثبت انجام شد اما پیامک ارسال نشد.',
+          caption: createdMission.smsStatusMessage,
+          position: 'top',
+          timeout: 5000,
+        });
+      }
+    } else {
+      emittedUnit = unitsStore.registerFieldInspection({
+        name: cleanName,
+        hasSign: !effectiveNoSign.value,
+        operator: fullOperator,
+        nationalId: nationalId.value.trim(),
+        mobile: mobile.value.trim(),
+        union: selectedUnion.value,
+        region: region.value,
+        address: fullAddress,
+        postalCode: postalCode.value.trim() || undefined,
+        violation: finalViolation,
+        warningNo: warningNo.value.trim(),
+        nonCooperation: nonCooperation.value,
+        hasLicense: hasLicense.value,
+        isWarningExpired: isWarningExpired.value,
+        inspectionReasonConstantId: selectedReasonId.value || undefined,
+        notes: notes.value.trim() || undefined,
+        inspector: inspectorName.value.trim() || 'بازرس میدانی',
+        x: gisX.value,
+        y: gisY.value,
+      });
+    }
 
     $q.notify({
       type: 'positive',
-      message: `سرکشی میدانی و اخطار بدوی واحد «${newUnit.name}» با موفقیت ثبت شد.`,
-      caption: `شماره اخطار ۷۲ ساعته: ${newUnit.warningNo} | کد رهگیری پرونده: ${fa(newUnit.id)}`,
+      message: `سرکشی میدانی و اخطار بدوی واحد «${cleanName}» با موفقیت ثبت شد.`,
+      caption: `شماره اخطار ۷۲ ساعته: ${warningNo.value.trim()}${emittedUnit ? ` | کد رهگیری پرونده: ${fa(emittedUnit.id)}` : ''}`,
       position: 'top',
       timeout: 4500,
     });
 
-    emit('registered', newUnit);
+    if (emittedUnit) {
+      emit('registered', emittedUnit);
+    }
     emit('update:modelValue', false);
 
     // ریست فرم
@@ -251,6 +377,13 @@ function handleSubmit(): void {
     postalCode.value = '';
     notes.value = '';
     nonCooperation.value = false;
+    isWarningExpired.value = false;
+  } catch (err: unknown) {
+    $q.notify({
+      type: 'negative',
+      message: err instanceof Error ? err.message : 'خطا در ثبت سرکشی میدانی',
+      position: 'top',
+    });
   } finally {
     isSubmitting.value = false;
   }
@@ -318,9 +451,9 @@ function handleSubmit(): void {
                 </div>
               </div>
 
-              <!-- اتحادیه صنف (از بین ۵۲ اتحادیه) -->
+              <!-- اتحادیه صنف -->
               <div class="input-field">
-                <label class="field-lbl">اتحادیه صنف مربوطه (۵۲ اتحادیه اهواز): <span class="required">*</span></label>
+                <label class="field-lbl">اتحادیه صنف مربوطه: <span class="required">*</span></label>
                 <q-select
                   v-model="selectedUnion"
                   :options="filteredUnionOptions"
@@ -342,22 +475,22 @@ function handleSubmit(): void {
               <!-- منطقه شهرداری -->
               <div class="input-field">
                 <label class="field-lbl">منطقه شهرداری اهواز: <span class="required">*</span></label>
-                <q-select
-                  v-model="region"
+                <AutoCompleteSelect
+                  :model-value="region"
                   :options="regionsList"
-                  dense
-                  outlined
+                  placeholder="جستجو و انتخاب منطقه..."
+                  @update:model-value="(val) => { region = String(val || ''); }"
                 />
               </div>
 
               <!-- محله / خیابان -->
               <div class="input-field">
                 <label class="field-lbl">محله / محدوده شهری: <span class="required">*</span></label>
-                <q-select
-                  v-model="neighborhood"
+                <AutoCompleteSelect
+                  :model-value="neighborhood"
                   :options="neighborhoodOptions"
-                  dense
-                  outlined
+                  placeholder="جستجو و انتخاب محله..."
+                  @update:model-value="(val) => { neighborhood = String(val || ''); }"
                 />
               </div>
 
@@ -392,7 +525,7 @@ function handleSubmit(): void {
                   </div>
                 </div>
 
-                <AhvazLocationPickerMap
+                <NeshanLocationPickerMap
                   :lat-lng="selectedCoords"
                   :neighborhood="neighborhood"
                   height="310px"
@@ -432,7 +565,7 @@ function handleSubmit(): void {
 
               <!-- کد ملی -->
               <div class="input-field">
-                <label class="field-lbl">کد ملی (۱۰ رقم بدون خط تیره): <span class="required">*</span></label>
+                <label class="field-lbl">کد ملی (۱۰ رقم بدون خط تیره - اختیاری):</label>
                 <q-input
                   v-model="nationalId"
                   dense
@@ -454,18 +587,6 @@ function handleSubmit(): void {
                   placeholder="۰۹۱۶۱۲۳۴۵۶۷"
                 />
               </div>
-
-              <!-- تاریخ تولد -->
-              <div class="input-field col-span-2">
-                <label class="field-lbl">تاریخ تولد متصدی (شمسی):</label>
-                <q-input
-                  v-model="birthDate"
-                  dense
-                  outlined
-                  dir="ltr"
-                  placeholder="۱۳۶۸/۰۵/۱۵"
-                />
-              </div>
             </div>
           </div>
 
@@ -477,16 +598,50 @@ function handleSubmit(): void {
             </div>
 
             <div class="card-inputs-grid">
-              <!-- نوع تخلف -->
+              <!-- نوع تخلف (از tblConstant) -->
               <div class="input-field col-span-2">
-                <label class="field-lbl">موضوع تخلف و وضعیت پروانه کسب: <span class="required">*</span></label>
+                <label class="field-lbl" for="dlg-inspection-reason">موضوع تخلف و علت بازرسی: <span class="required">*</span></label>
                 <q-select
-                  v-model="violation"
-                  :options="violationPresets"
+                  for="dlg-inspection-reason"
+                  :model-value="selectedReasonId"
+                  :options="reasonOptions"
+                  option-value="id"
+                  option-label="title"
+                  emit-value
+                  map-options
                   dense
                   outlined
+                  data-testid="dlg-inspection-reason-select"
+                  @update:model-value="applyReasonSelection"
                 />
               </div>
+
+              <!-- شاخص‌های ریسک فازی -->
+              <fieldset class="col-span-2 dlg-risk-fieldset" data-testid="dlg-fuzzy-risk-fieldset">
+                <legend class="dlg-risk-legend">شاخص‌های ارزیابی ریسک فازی</legend>
+                <div class="dlg-risk-checks">
+                  <label class="dlg-risk-check" for="dlg-has-license">
+                    <input id="dlg-has-license" v-model="hasLicense" type="checkbox" />
+                    <span>دارای پروانه کسب معتبر است</span>
+                  </label>
+                  <label class="dlg-risk-check" for="dlg-warning-expired">
+                    <input id="dlg-warning-expired" v-model="isWarningExpired" type="checkbox" />
+                    <span>سابقه انقضای مهلت اخطار</span>
+                  </label>
+                </div>
+                <div v-if="liveRiskEvaluation" class="dlg-risk-preview" role="status" aria-live="polite" data-testid="dlg-risk-preview">
+                  <div class="dlg-risk-preview-row">
+                    <span>برآورد ریسک فازی:</span>
+                    <RiskPill
+                      :level="liveRiskEvaluation.level"
+                      :score="liveRiskEvaluation.score"
+                      :label="liveRiskEvaluation.levelTitlePersian"
+                    />
+                  </div>
+                  <p class="dlg-risk-action">{{ liveRiskEvaluation.recommendedAction }}</p>
+                  <NonCoopBanner v-if="nonCooperation" />
+                </div>
+              </fieldset>
 
               <!-- شماره اخطار بدوی -->
               <div class="input-field">
@@ -853,5 +1008,80 @@ function handleSubmit(): void {
     opacity: 0.5;
     cursor: not-allowed;
   }
+}
+
+.dlg-risk-fieldset {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 0.9rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.dlg-risk-legend {
+  padding-inline: 0.4rem;
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--foreground);
+}
+
+.dlg-risk-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+
+.dlg-risk-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.dlg-simba-grid {
+  display: grid;
+  grid-template-columns: repeat(1, minmax(0, 1fr));
+  gap: 0.75rem;
+
+  @media (min-width: 768px) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.dlg-native-input {
+  width: 100%;
+  padding: 0.45rem 0.65rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  text-align: start;
+}
+
+.dlg-risk-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.75rem;
+  border-radius: var(--radius-md);
+  background: oklch(from var(--muted) l c h / 35%);
+  border: 1px solid var(--border);
+}
+
+.dlg-risk-preview-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.dlg-risk-action {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--primary);
+  font-weight: 600;
 }
 </style>

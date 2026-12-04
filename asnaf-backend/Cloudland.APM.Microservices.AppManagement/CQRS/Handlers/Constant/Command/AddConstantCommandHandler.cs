@@ -8,7 +8,7 @@ using Cloudland.APM.Microservices.AppManagement.CQRS.Handlers.Base;
 using Cloudland.APM.Microservices.AppManagement.Extensions;
 using MediatR;
 using Microsoft.Extensions.Caching.Distributed;
-using Nest;
+using Elastic.Clients.Elasticsearch;
 using Raven.Client.Documents.Session;
 
 namespace Cloudland.APM.Microservices.AppManagement.CQRS.Handlers.Constant.Command;
@@ -18,7 +18,7 @@ public sealed class AddConstantCommandHandler(
     EntityFrameworkCore.Repository.Interfaces.IRepository<Cloudland.APM.Models.Constant> repository,
     IMapper mapper,
     IPublishEndpoint publishEndpoint,
-    IElasticClient elasticClient,
+    ElasticsearchClient elasticClient,
     IDistributedCache distributedCache,
     IHttpContextAccessor httpContextAccessor,
     IAsyncDocumentSession dbSession)
@@ -27,6 +27,20 @@ public sealed class AddConstantCommandHandler(
         IRequestHandler<AddConstantCommand, ConstantDTO?>
 {
     
+    private Guid GetCurrentUserId()
+    {
+        var user = _httpContextAccessor.HttpContext?.User;
+        if (user != null)
+        {
+            var val = user.FindFirst("userId")?.Value 
+                   ?? user.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
+                   ?? user.FindFirst("sub")?.Value;
+            if (!string.IsNullOrEmpty(val) && Guid.TryParse(val, out var parsed))
+                return parsed;
+        }
+        return Guid.Empty;
+    }
+
     public async Task<ConstantDTO?> Handle(AddConstantCommand request, CancellationToken cancellationToken)
     {
         if (_httpContextAccessor.HttpContext == null)
@@ -46,22 +60,25 @@ public sealed class AddConstantCommandHandler(
         var duplicate = await _repository.SingleOrDefaultAsync(queryDuplicate, cancellationToken);
         if (duplicate != null) return null;
 
-        var constantNodeQuery = _repository.SingleResultQuery()
-            .AndFilter(item => item.Id == request.constant.NodeTypeId);
-        var constantNode = await _repository.SingleOrDefaultAsync(constantNodeQuery, cancellationToken);
-        if (constantNode == null)
-            return null;
+        Cloudland.APM.Models.Constant? constantNode = null;
+        if (request.constant.NodeTypeId.HasValue && request.constant.NodeTypeId.Value != Guid.Empty)
+        {
+            var constantNodeQuery = _repository.SingleResultQuery()
+                .AndFilter(item => item.Id == request.constant.NodeTypeId);
+            constantNode = await _repository.SingleOrDefaultAsync(constantNodeQuery, cancellationToken);
+        }
 
+        var currentUserId = GetCurrentUserId();
         newConstant.Id = Guid.NewGuid();
         newConstant.CreateAt = DateTime.Now;
         newConstant.LastModifiedAt = DateTime.Now;
-        newConstant.UserCreated = new Guid(_httpContextAccessor.HttpContext.User.Claims.ToList()[10].Value);
-        newConstant.LastModifiedUser = new Guid(_httpContextAccessor.HttpContext.User.Claims.ToList()[10].Value);
+        newConstant.UserCreated = currentUserId;
+        newConstant.LastModifiedUser = currentUserId;
         newConstant.CustomerId = Guid.NewGuid();
-        newConstant.AllowDelete = constantNode.AllowDelete;
-        newConstant.AllowUpdate = constantNode.AllowUpdate;
-        newConstant.Disabled = constantNode.Disabled;
-        newConstant.hidden = constantNode.hidden;
+        newConstant.AllowDelete = constantNode?.AllowDelete ?? true;
+        newConstant.AllowUpdate = constantNode?.AllowUpdate ?? true;
+        newConstant.Disabled = request.constant.Disabled;
+        newConstant.hidden = constantNode?.hidden ?? false;
         newConstant.ChildMustBeShow = true;
 
         var constant = await _repository.AddAsync(newConstant, cancellationToken); 
@@ -72,10 +89,11 @@ public sealed class AddConstantCommandHandler(
         try
         {
             var constantDto = _mapper.Map<ConstantDTO>(constant);
-            await _elasticClient.IndexAsync(constantDto, i => i
-                .Index(ElasticsearchIndexNames.Constant)
-                .Id(constantDto.Id)
-            , cancellationToken);
+            await _elasticClient.IndexAsync(
+                constantDto,
+                ElasticsearchIndexNames.Constant,
+                constantDto.Id.ToString(),
+                cancellationToken);
         }
         catch
         {
@@ -98,13 +116,14 @@ public sealed class AddConstantCommandHandler(
             .ToList();
         if(matchingFolders.Count == 0) return false;
 
+        var currentUserId = GetCurrentUserId();
         foreach (var folderConstant in matchingFolders.Select(folder => new Cloudland.APM.Models.Constant()
                  {
                      Id = Guid.NewGuid(),
                      CreateAt = DateTime.Now,
                      LastModifiedAt = DateTime.Now,
-                     UserCreated = new Guid(_httpContextAccessor.HttpContext.User.Claims.ToList()[10].Value),
-                     LastModifiedUser = new Guid(_httpContextAccessor.HttpContext.User.Claims.ToList()[10].Value),
+                     UserCreated = currentUserId,
+                     LastModifiedUser = currentUserId,
                      title = folder.FolderTitle,
                      Icon = folder.FolderIcon,
                      Color = "#93bee6",

@@ -107,8 +107,6 @@ public static class PersianCalendarGenerator
     // دیتای مناسبت‌ها (Dictionary)
     // ---------------------------------------------------------
 
-    private record EventItem(int Month, int Day, string Title, bool IsHoliday);
-
     // مناسبت‌های شمسی (ماه، روز، عنوان، آیا تعطیل است؟)
     private static readonly List<EventItem> SolarEvents = new List<EventItem>
     {

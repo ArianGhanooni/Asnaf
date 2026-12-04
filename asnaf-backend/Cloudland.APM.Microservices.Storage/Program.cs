@@ -1,4 +1,4 @@
-﻿using System.IO.Compression;
+using System.IO.Compression;
 using Asp.Versioning;
 using cloudland.APM.Microservices.Storage.Extensions;
 using Cloudland.APM.Models.JWT;
@@ -17,31 +17,31 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Cloudland.APM.Models.Configuration;
 using Minio;
 using StackExchange.Redis;
 
+EnvLoader.Load();
 var builder = WebApplication.CreateBuilder(args);
 var environmentName = Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT");
 
-var configuration = new ConfigurationBuilder()
-    .AddJsonFile("appsettings.json", false)
-    .AddJsonFile($"appsettings.{environmentName}.json", optional: true)
-    .AddEnvironmentVariables()
-    .Build();
+var configuration = builder.Configuration;
+var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>();
 builder.Services.AddCors(options =>
 {
     options.AddDefaultPolicy(policy =>
     {
         policy
             .AllowAnyHeader()
-            .AllowAnyMethod()
-            .WithOrigins(
-                "http://localhost",
-                "https://localhost",
-                "http://localhost:9000",
-                "https://localhost:9000",
-                "https://market-lancer.com")
-            .AllowCredentials();
+            .AllowAnyMethod();
+        if (allowedOrigins != null && allowedOrigins.Length > 0)
+        {
+            policy.WithOrigins(allowedOrigins).AllowCredentials();
+        }
+        else
+        {
+            policy.AllowAnyOrigin();
+        }
     });
 });
 builder.Services.AddDataProtection()
@@ -96,11 +96,11 @@ builder.Services.AddSignalRCore();
 builder.Services.AddHttpContextAccessor();
 
 // Configure MinIO client
-var minioUrl = configuration["MinIO:MinIOUrl"] ?? "62.60.211.182:9000";
+var minioUrl = configuration["MinIO:MinIOUrl"] ?? string.Empty;
 var useSsl = configuration.GetValue<bool>("MinIO:UseSSL", false);
-var minioAccessKey = configuration["MinIO:AccessKey"] ?? "admin";
-var minioSecretKey = configuration["MinIO:SecretKey"] ?? "Kabinet95##";
-var minioRegion = configuration["MinIO:Region"] ?? "Iran";
+var minioAccessKey = configuration["MinIO:AccessKey"] ?? string.Empty;
+var minioSecretKey = configuration["MinIO:SecretKey"] ?? string.Empty;
+var minioRegion = configuration["MinIO:Region"] ?? string.Empty;
 
 // MinIO client expects endpoint without protocol (just hostname:port)
 // Remove any protocol prefix if present
@@ -135,7 +135,7 @@ builder.Services.AddMassTransit(x =>
         cfg.Host(configuration.GetValue("RabbitMq:Host", "admin"), "/", host =>
         {
             host.Username(configuration.GetValue("RabbitMq:Username", "admin"));
-            host.Password(configuration.GetValue("RabbitMq:Password", "Kabinet95##"));
+            host.Password(configuration.GetValue<string>("RabbitMq:Password") ?? "");
         });
         cfg.ConfigureEndpoints(context);
     });
@@ -223,4 +223,8 @@ app.MapOpenApi()
     .RequireAuthorization("ApiTesterPolicy")
     .CacheOutput();
 app.MapControllers();
-app.Run("http://localhost:20002");
+var configuredUrls = Environment.GetEnvironmentVariable("Urls__Storage")
+    ?? builder.Configuration.GetValue<string>("Urls:Storage")
+    ?? builder.Configuration.GetValue<string>("Urls__Storage")
+    ?? "http://localhost:20002";
+app.Run(configuredUrls);

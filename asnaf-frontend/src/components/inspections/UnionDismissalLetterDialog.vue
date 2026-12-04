@@ -6,7 +6,7 @@ import { useUnitsStore } from 'src/stores/units';
 import { useSessionStore } from 'src/stores/session';
 import { useQuasar } from 'quasar';
 import { fa } from 'src/utils/fa';
-import emblem from 'src/assets/emblem.png';
+import logoLight from 'src/assets/logo-light.png';
 import { Printer, CheckCircle2, X, FileText, QrCode } from 'lucide-vue-next';
 
 const props = withDefaults(
@@ -60,7 +60,7 @@ const letterDate = ref('1405/08/05');
 const letterNo = ref(`اتحادیه/ص/${Math.floor(1000 + Math.random() * 9000)}`);
 
 const trackingSmsId = computed(() => {
-  return props.unit?.simba || String(props.unit ? props.unit.id + 1000 : 12263);
+  return props.unit?.warningNo || String(props.unit ? props.unit.id : '—');
 });
 
 function printLetter(): void {
@@ -217,7 +217,7 @@ function handleSubmit(): void {
               </div>
 
               <div class="header-center">
-                <img :src="emblem" alt="لوگوی اتاق اصناف" class="letter-emblem" />
+                <img :src="logoLight" alt="لوگوی اتاق اصناف" class="letter-emblem" />
               </div>
 
               <div class="header-left">

@@ -23,20 +23,20 @@ using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.OData;
 using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.OpenApi.Models;
+using Microsoft.OpenApi;
 using Newtonsoft.Json;
 using Raven.DependencyInjection;
+using Cloudland.APM.Models.Configuration;
 using Scalar.AspNetCore;
 using StackExchange.Redis;
 
+EnvLoader.Load();
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Logging.ClearProviders();
 builder.Logging.AddConsole();
 
-var configuration = new ConfigurationBuilder()
-    .AddJsonFile("appsettings.json", false)
-    .Build();
+var configuration = builder.Configuration;
 
 var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>();
 
@@ -84,17 +84,10 @@ builder.Services.AddSwaggerGen(opt =>
         Type = SecuritySchemeType.Http,
         Scheme = "Bearer"
     });
-    opt.AddSecurityRequirement(new OpenApiSecurityRequirement
+    opt.AddSecurityRequirement(document => new OpenApiSecurityRequirement
     {
         {
-            new OpenApiSecurityScheme
-            {
-                Reference = new OpenApiReference
-                {
-                    Id = "Bearer",
-                    Type = ReferenceType.SecurityScheme
-                }
-            },
+            new OpenApiSecuritySchemeReference("Bearer", document),
             []
         }
     });
@@ -202,7 +195,7 @@ builder.Services.AddControllers(options =>
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-    options.KnownNetworks.Clear();
+    options.KnownIPNetworks.Clear();
     options.KnownProxies.Clear();
 });
 
@@ -236,5 +229,8 @@ app.MapOpenApi()
     .RequireAuthorization("ApiTesterPolicy")
     .CacheOutput();
 app.MapControllers();
-var urls = builder.Configuration.GetValue<string>("Urls") ?? "http://localhost:5006";
+var urls = Environment.GetEnvironmentVariable("Urls__ReportViewer")
+    ?? builder.Configuration.GetValue<string>("Urls:ReportViewer")
+    ?? builder.Configuration.GetValue<string>("Urls__ReportViewer")
+    ?? "http://localhost:5006";
 app.Run(urls);

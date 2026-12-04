@@ -7,6 +7,7 @@ using Cloudland.APM.DTO;
 using Cloudland.APM.Microservices.Authentication.Services;
 using Cloudland.APM.Models;
 using Cloudland.APM.Models.Auth;
+using Cloudland.APM.ShareObjects.Extensions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
@@ -205,7 +206,7 @@ public class UserManagementController(IUserManagementService userManagementServi
         var result = await userManagementService.AddUser(request);
         if (result.Errors?.Count > 0 && result.Errors != null)
             return BadRequest(result.Errors);
-        return Ok(await userManagementService.AddUser(request));
+        return Ok(result);
     }
 
     [HttpPut("UploadUserProfile/{userId:guid}")]
@@ -387,7 +388,7 @@ public class UserManagementController(IUserManagementService userManagementServi
     [Authorize(Roles = "admin, user")]
     public virtual async Task<IActionResult> GetTwoFactorAuthenticationStatus()
     {
-        var userId = new Guid(User.Claims.ToList()[10].Value);
+        var userId = User.GetRequiredUserId();
         var response = await userManagementService.CheckEnabledTwoFactorAuthentication(userId);
         return Ok(response);
     }

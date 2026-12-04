@@ -1,0 +1,222 @@
+/* ========================================================================= */
+/* --- CRT RETRO TV GLITCH MAP BACKGROUND SYSTEM (WITH ~30% OVERLAY) ---     */
+/* ========================================================================= */
+.crt-map-viewport {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.crt-map-base {
+  position: absolute;
+  inset: -15px;
+  background-size: cover;
+  background-position: center center;
+  background-repeat: no-repeat;
+  transition: background-image 0.4s ease;
+  will-change: transform, opacity;
+  background-image: url('../assets/map-pattern-light.jpg');
+  animation: crtPhosphorFlicker 0.2s infinite alternate;
+}
+
+.crt-map-glitch-1 {
+  position: absolute;
+  inset: -15px;
+  background-size: cover;
+  background-position: center center;
+  background-repeat: no-repeat;
+  opacity: 0;
+  pointer-events: none;
+  will-change: transform, opacity, clip-path;
+  background-image: url('../assets/map-pattern-light.jpg');
+  animation: crtGlitchSlice1 4.8s infinite steps(1, end);
+}
+
+.crt-map-glitch-2 {
+  position: absolute;
+  inset: -15px;
+  background-size: cover;
+  background-position: center center;
+  background-repeat: no-repeat;
+  opacity: 0;
+  pointer-events: none;
+  will-change: transform, opacity, clip-path;
+  background-image: url('../assets/map-pattern-light.jpg');
+  animation: crtGlitchSlice2 4.8s infinite steps(1, end);
+}
+
+.crt-map-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  background-color: rgba(240, 246, 252, 0.68);
+  transition: background-color 0.35s ease;
+}
+
+.crt-scanlines {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  background: repeating-linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 2px,
+    rgba(15, 23, 42, 0.04) 3px,
+    rgba(15, 23, 42, 0.04) 4px
+  );
+  pointer-events: none;
+  opacity: 0.75;
+}
+
+.crt-roll-bar {
+  position: absolute;
+  inset-inline-start: 0;
+  inset-inline-end: 0;
+  z-index: 2;
+  height: 90px;
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    rgba(37, 99, 235, 0.03) 50%,
+    transparent 100%
+  );
+  animation: crtRollBar 7s linear infinite;
+  pointer-events: none;
+}
+
+@keyframes crtGlitchSlice1 {
+  0%, 82%, 100% {
+    opacity: 0;
+    transform: translate(0, 0);
+    clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%);
+  }
+  83% {
+    opacity: 0.9;
+    transform: translate(-9px, 1px);
+    clip-path: polygon(0 14%, 100% 14%, 100% 26%, 0 26%);
+    filter: hue-rotate(80deg) contrast(1.2);
+  }
+  84% {
+    opacity: 0.95;
+    transform: translate(12px, -2px);
+    clip-path: polygon(0 38%, 100% 38%, 100% 54%, 0 54%);
+    filter: hue-rotate(-60deg) saturate(1.4);
+  }
+  85% {
+    opacity: 0.75;
+    transform: translate(-6px, 2px);
+    clip-path: polygon(0 68%, 100% 68%, 100% 82%, 0 82%);
+    filter: hue-rotate(40deg);
+  }
+  86% {
+    opacity: 0;
+    transform: translate(0, 0);
+  }
+  92% {
+    opacity: 0.85;
+    transform: translate(8px, -1px);
+    clip-path: polygon(0 8%, 100% 8%, 100% 20%, 0 20%);
+    filter: contrast(1.25);
+  }
+  93% {
+    opacity: 0.65;
+    transform: translate(-5px, 1px);
+    clip-path: polygon(0 58%, 100% 58%, 100% 70%, 0 70%);
+  }
+  94% {
+    opacity: 0;
+    transform: translate(0, 0);
+  }
+}
+
+@keyframes crtGlitchSlice2 {
+  0%, 83%, 100% {
+    opacity: 0;
+    transform: translate(0, 0);
+  }
+  83.5% {
+    opacity: 0.8;
+    transform: translate(8px, -1px);
+    clip-path: polygon(0 28%, 100% 28%, 100% 36%, 0 36%);
+    filter: hue-rotate(-90deg) saturate(1.5);
+  }
+  84.5% {
+    opacity: 0.9;
+    transform: translate(-11px, 2px);
+    clip-path: polygon(0 62%, 100% 62%, 100% 76%, 0 76%);
+    filter: hue-rotate(180deg);
+  }
+  85.5% {
+    opacity: 0;
+    transform: translate(0, 0);
+  }
+  92.5% {
+    opacity: 0.75;
+    transform: translate(-8px, -1px);
+    clip-path: polygon(0 78%, 100% 78%, 100% 90%, 0 90%);
+    filter: invert(0.08);
+  }
+  93.5% {
+    opacity: 0.6;
+    transform: translate(0, 0);
+  }
+}
+
+@keyframes crtRollBar {
+  0% { top: -120px; }
+  100% { top: 100vh; }
+}
+
+@keyframes crtPhosphorFlicker {
+  0% { opacity: 0.985; }
+  50% { opacity: 1; }
+  100% { opacity: 0.992; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .crt-map-base,
+  .crt-map-glitch-1,
+  .crt-map-glitch-2,
+  .crt-roll-bar {
+    animation: none !important;
+  }
+}
+
+.login-page-container.is-dark {
+  .crt-map-base {
+    background-image: url('../assets/map-pattern-dark.jpg');
+  }
+
+  .crt-map-glitch-1,
+  .crt-map-glitch-2 {
+    background-image: url('../assets/map-pattern-dark.jpg');
+  }
+
+  .crt-map-overlay {
+    background-color: rgba(8, 13, 22, 0.72);
+  }
+
+  .crt-scanlines {
+    background: repeating-linear-gradient(
+      to bottom,
+      transparent 0px,
+      transparent 2px,
+      rgba(0, 0, 0, 0.18) 3px,
+      rgba(0, 0, 0, 0.18) 4px
+    );
+    opacity: 0.85;
+  }
+
+  .crt-roll-bar {
+    background: linear-gradient(
+      to bottom,
+      transparent 0%,
+      rgba(56, 189, 248, 0.04) 50%,
+      transparent 100%
+    );
+  }
+}
+

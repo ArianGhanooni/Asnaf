@@ -1,1031 +1,1029 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue';
-import { useUnionsStore } from 'src/stores/unions';
-import { useSessionStore } from 'src/stores/session';
-import type { UnionRegistryItem, UnionUserAccount, UnionCategory } from 'src/types/asnaf';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useQuasar } from 'quasar';
-import { fa } from 'src/utils/fa';
-import PageHeader from 'src/components/gov/PageHeader.vue';
-import PanelCard from 'src/components/gov/PanelCard.vue';
-import StatCard from 'src/components/gov/StatCard.vue';
-import UnionUserManageDialog from 'src/components/unions/UnionUserManageDialog.vue';
-import EditUnionInfoDialog from 'src/components/unions/EditUnionInfoDialog.vue';
-import DeleteUnionConfirmDialog from 'src/components/unions/DeleteUnionConfirmDialog.vue';
 import {
+  AlertTriangle,
   Building2,
-  Users,
-  Search,
-  Plus,
-  Phone,
-  MapPin,
-  User,
-  UserCheck,
+  ChevronLeft,
+  ChevronRight,
+  Layers,
   Lock,
-  Unlock,
-  Edit,
+  MapPin,
+  Pencil,
+  Phone,
+  Plus,
+  RefreshCw,
+  Search,
   Trash2,
+  UserCheck,
+  UserPlus,
+  Users,
   X,
 } from 'lucide-vue-next';
+import BaseButton from 'src/components/common/BaseButton.vue';
+import BaseInput from 'src/components/common/BaseInput.vue';
+import PageHeader from 'src/components/gov/PageHeader.vue';
+import StatCard from 'src/components/gov/StatCard.vue';
+import DeleteUnionConfirmDialog from 'src/components/unions/DeleteUnionConfirmDialog.vue';
+import EditUnionInfoDialog from 'src/components/unions/EditUnionInfoDialog.vue';
+import UnionUserManageDialog from 'src/components/unions/UnionUserManageDialog.vue';
+import { useSessionStore } from 'src/stores/session';
+import { useUnionsStore } from 'src/stores/unions';
+import type { UnionRegistryItem, UnionUserAccount } from 'src/types/asnaf';
+import { fa, faNum } from 'src/utils/fa';
 
 const $q = useQuasar();
-const unionsStore = useUnionsStore();
 const sessionStore = useSessionStore();
+const unionsStore = useUnionsStore();
 
-// Search & Category Filters
-const categoryFilter = ref<'all' | UnionCategory>('all');
-const query = ref('');
-
-// Pagination
+const PAGE_SIZE = 12;
 const currentPage = ref(1);
-const itemsPerPage = ref(9);
 
-// Modals
-const showUserModal = ref(false);
-const selectedUserForEdit = ref<UnionUserAccount | null>(null);
-const selectedUnionForNewUser = ref<number | undefined>(undefined);
+const showDetailDialog = ref(false);
+const selectedUnionId = ref<string | null>(null);
 
-const selectedUnionDetailId = ref<number | null>(null);
-const selectedUnionDetail = computed(() => {
-  if (selectedUnionDetailId.value === null) return null;
-  return unionsStore.getUnionById(selectedUnionDetailId.value) || null;
+const showEditUnionDialog = ref(false);
+const unionToEdit = ref<UnionRegistryItem | null>(null);
+
+const showDeleteUnionDialog = ref(false);
+const unionToDelete = ref<UnionRegistryItem | null>(null);
+
+const showUserDialog = ref(false);
+const userTargetUnionId = ref<string | null>(null);
+const userToEdit = ref<UnionUserAccount | null>(null);
+
+const togglingUserId = ref<string | null>(null);
+const deletingUserId = ref<string | null>(null);
+
+const currentRole = computed(() => sessionStore.session?.role);
+
+const canManageUnions = computed(
+  () =>
+    currentRole.value === 'admin' ||
+    currentRole.value === 'bossRoom' ||
+    currentRole.value === 'room'
+);
+
+const canDeleteUnion = computed(
+  () => currentRole.value === 'admin' || currentRole.value === 'bossRoom'
+);
+
+const myUnionId = computed<string | null>(() => {
+  if (currentRole.value !== 'union') return null;
+  const currentFusionUserId = sessionStore.session?.userId?.toLowerCase();
+  if (!currentFusionUserId) return null;
+  const ownRecord = unionsStore.unionUsers.find(
+    (u) => u.fusionUserId.toLowerCase() === currentFusionUserId
+  );
+  return ownRecord?.unionId ?? null;
 });
-const showDetailModal = ref(false);
 
-const showEditUnionModal = ref(false);
-const selectedUnionForEditId = ref<number | null>(null);
-const selectedUnionForEdit = computed(() => {
-  if (selectedUnionForEditId.value === null) return null;
-  return unionsStore.getUnionById(selectedUnionForEditId.value) || null;
-});
-
-function openEditUnion(union: UnionRegistryItem): void {
-  selectedUnionForEditId.value = union.id;
-  showEditUnionModal.value = true;
+function canManageUnionUsers(unionId: string): boolean {
+  if (canManageUnions.value) return true;
+  return currentRole.value === 'union' && myUnionId.value === unionId;
 }
 
-function openCreateUnion(): void {
-  selectedUnionForEditId.value = null;
-  showEditUnionModal.value = true;
-}
-
-const showDeleteConfirmModal = ref(false);
-const selectedUnionForDeleteId = ref<number | null>(null);
-const selectedUnionForDelete = computed(() => {
-  if (selectedUnionForDeleteId.value === null) return null;
-  return unionsStore.getUnionById(selectedUnionForDeleteId.value) || null;
+const selectedUnion = computed<UnionRegistryItem | null>(() => {
+  if (!selectedUnionId.value) return null;
+  return unionsStore.getUnionById(selectedUnionId.value) ?? null;
 });
 
-function openDeleteUnionConfirm(union: UnionRegistryItem): void {
-  selectedUnionForDeleteId.value = union.id;
-  showDeleteConfirmModal.value = true;
-}
+const selectedUnionUsers = computed<UnionUserAccount[]>(() => {
+  if (!selectedUnionId.value) return [];
+  return unionsStore.getUsersForUnion(selectedUnionId.value);
+});
 
-const filteredList = computed(() => {
-  const q = query.value.trim().toLowerCase();
-  return unionsStore.unions.filter((u) => {
-    if (categoryFilter.value !== 'all' && u.category !== categoryFilter.value) {
-      return false;
+const totalPages = computed(() =>
+  Math.max(1, Math.ceil(unionsStore.filteredUnions.length / PAGE_SIZE))
+);
+
+const paginatedUnions = computed<UnionRegistryItem[]>(() => {
+  const start = (currentPage.value - 1) * PAGE_SIZE;
+  return unionsStore.filteredUnions.slice(start, start + PAGE_SIZE);
+});
+
+watch(
+  () => [unionsStore.searchQuery, unionsStore.selectedCategoryId, unionsStore.filteredUnions.length],
+  () => {
+    if (currentPage.value > totalPages.value) {
+      currentPage.value = 1;
+    } else if (unionsStore.searchQuery || unionsStore.selectedCategoryId) {
+      currentPage.value = 1;
     }
-    if (!q) return true;
-    return (
-      u.name.toLowerCase().includes(q) ||
-      u.code.toLowerCase().includes(q) ||
-      u.presidentName.toLowerCase().includes(q) ||
-      u.phone.includes(q) ||
-      u.address.toLowerCase().includes(q)
-    );
-  });
+  }
+);
+
+async function loadInitialData(): Promise<void> {
+  await Promise.all([
+    unionsStore.fetchLookups(),
+    unionsStore.fetchUnions(),
+    unionsStore.fetchUnionUsers(),
+  ]);
+}
+
+onMounted(() => {
+  void loadInitialData();
 });
 
-const totalPages = computed(() => Math.ceil(filteredList.value.length / itemsPerPage.value) || 1);
+async function handleRefresh(): Promise<void> {
+  await loadInitialData();
+}
 
-const paginatedList = computed(() => {
-  const start = (currentPage.value - 1) * itemsPerPage.value;
-  return filteredList.value.slice(start, start + itemsPerPage.value);
-});
-
-watch([query, categoryFilter], () => {
+function selectCategoryFilter(categoryId: string): void {
+  unionsStore.selectedCategoryId = categoryId;
   currentPage.value = 1;
-});
-
-function openCreateUser(unionId?: number): void {
-  selectedUserForEdit.value = null;
-  selectedUnionForNewUser.value = unionId;
-  showUserModal.value = true;
 }
 
-function openEditUser(user: UnionUserAccount): void {
-  selectedUserForEdit.value = user;
-  selectedUnionForNewUser.value = user.unionId;
-  showUserModal.value = true;
+function openCreateUnionDialog(): void {
+  if (!canManageUnions.value) return;
+  unionToEdit.value = null;
+  showEditUnionDialog.value = true;
 }
 
-function confirmDeleteUnionUser(user: UnionUserAccount): void {
+function openEditUnionDialog(union: UnionRegistryItem): void {
+  if (!canManageUnions.value) return;
+  unionToEdit.value = union;
+  showEditUnionDialog.value = true;
+}
+
+function openDeleteUnionDialog(union: UnionRegistryItem): void {
+  if (!canDeleteUnion.value) return;
+  unionToDelete.value = union;
+  showDeleteUnionDialog.value = true;
+}
+
+function openUnionDetail(union: UnionRegistryItem): void {
+  selectedUnionId.value = union.id;
+  showDetailDialog.value = true;
+  void unionsStore.fetchUnionUsers(union.id);
+}
+
+function openAddUserDialog(unionId: string): void {
+  if (!canManageUnionUsers(unionId)) return;
+  userTargetUnionId.value = unionId;
+  userToEdit.value = null;
+  showUserDialog.value = true;
+}
+
+function openEditUserDialog(usr: UnionUserAccount): void {
+  if (!canManageUnionUsers(usr.unionId)) return;
+  userTargetUnionId.value = usr.unionId;
+  userToEdit.value = usr;
+  showUserDialog.value = true;
+}
+
+async function handleToggleUserStatus(usr: UnionUserAccount): Promise<void> {
+  if (!canManageUnionUsers(usr.unionId) || togglingUserId.value) return;
+  togglingUserId.value = usr.id;
+  try {
+    await unionsStore.toggleUnionUserStatus(usr.id);
+    $q.notify({
+      type: 'positive',
+      message: `وضعیت حساب «${usr.fullName}» به ${usr.isActive ? 'غیرفعال' : 'فعال'} تغییر یافت.`,
+      position: 'top',
+    });
+  } catch (err) {
+    $q.notify({
+      type: 'negative',
+      message: err instanceof Error ? err.message : 'خطا در تغییر وضعیت کاربر اتحادیه',
+      position: 'top',
+    });
+  } finally {
+    togglingUserId.value = null;
+  }
+}
+
+function handleQuickDeleteUser(usr: UnionUserAccount): void {
+  if (!canManageUnionUsers(usr.unionId) || deletingUserId.value) return;
+
   $q.dialog({
-    title: 'حذف حساب کاربر اتحادیه',
-    message: `آیا از حذف حساب کاربری «${user.fullName}» از اتحادیه اطمینان دارید؟`,
-    ok: { label: 'حذف کاربر', color: 'negative' },
-    cancel: { label: 'انصراف', flat: true },
+    title: 'تایید حذف کاربر اتحادیه',
+    message: `آیا از حذف دائمی حساب کاربری «${usr.fullName}» (${usr.username}) اطمینان دارید؟`,
+    ok: {
+      label: 'حذف کاربر',
+      color: 'negative',
+      unelevated: true,
+    },
+    cancel: {
+      label: 'انصراف',
+      flat: true,
+    },
     persistent: true,
   }).onOk(() => {
-    unionsStore.deleteUnionUser(user.id);
-    $q.notify({ type: 'positive', message: `حساب کاربری «${user.fullName}» با موفقیت حذف گردید.` });
+    void executeDeleteUser(usr);
   });
 }
 
-function openUnionUsers(union: UnionRegistryItem): void {
-  selectedUnionDetailId.value = union.id;
-  showDetailModal.value = true;
+async function executeDeleteUser(usr: UnionUserAccount): Promise<void> {
+  deletingUserId.value = usr.id;
+  try {
+    await unionsStore.deleteUnionUser(usr.id);
+    $q.notify({
+      type: 'positive',
+      message: `کاربر «${usr.fullName}» با موفقیت حذف شد.`,
+      position: 'top',
+    });
+  } catch (err) {
+    $q.notify({
+      type: 'negative',
+      message: err instanceof Error ? err.message : 'خطا در حذف کاربر اتحادیه',
+      position: 'top',
+    });
+  } finally {
+    deletingUserId.value = null;
+  }
+}
+
+function handleUnionDeleted(deletedId: string): void {
+  if (selectedUnionId.value === deletedId) {
+    showDetailDialog.value = false;
+    selectedUnionId.value = null;
+  }
+}
+
+function goToPage(page: number): void {
+  if (page < 1 || page > totalPages.value) return;
+  currentPage.value = page;
 }
 </script>
 
 <template>
-  <div class="unions-management-page" data-testid="unions-management-page">
-    <PageHeader
-      title="مدیریت اتحادیه‌ها و اصناف اهواز"
-    >
-      <button
-        class="action-btn-primary"
-        @click="openCreateUnion()"
-        data-testid="btn-create-union-header"
-      >
-        <Plus class="icon-sm" />
-        <span>تعریف اتحادیه جدید</span>
-      </button>
+  <div class="unions-page" data-testid="unions-management-page">
+    <PageHeader title="مدیریت اتحادیه‌های صنفی اهواز">
+      <div class="header-actions">
+        <BaseButton
+          variant="secondary"
+          :icon="RefreshCw"
+          label="به‌روزرسانی"
+          :loading="unionsStore.loadingUnions"
+          test-id="btn-refresh-unions"
+          @click="handleRefresh"
+        />
+        <BaseButton
+          v-if="canManageUnions"
+          variant="primary"
+          :icon="Plus"
+          label="تعریف اتحادیه جدید"
+          test-id="btn-create-union-header"
+          @click="openCreateUnionDialog"
+        />
+      </div>
     </PageHeader>
 
-    <!-- KPI Summary Cards -->
-    <div class="kpi-grid">
+    <!-- Dynamic KPI Overview -->
+    <div class="kpi-grid" data-testid="unions-kpi-grid">
       <StatCard
-        label="کل اتحادیه‌های اهواز"
+        label="کل اتحادیه‌های ثبت‌شده"
         :value="unionsStore.totalUnions"
-        :icon="Building2"
-      />
-      <StatCard
-        label="اتحادیه‌های توزیعی - خدماتی"
-        :value="unionsStore.distributiveCount"
         :icon="Building2"
         tone="primary"
       />
       <StatCard
-        label="اتحادیه‌های تولیدی - خدماتی"
-        :value="unionsStore.productiveCount"
-        :icon="Building2"
-        tone="accent"
+        v-for="cat in unionsStore.categoryCounts"
+        :key="cat.lookup.id"
+        :label="cat.lookup.title"
+        :value="cat.count"
+        :icon="Layers"
+        tone="success"
       />
       <StatCard
-        label="کاربران فعال اتحادیه‌ها"
+        label="کاربران فعال و ثبت‌شده"
         :value="unionsStore.totalUsers"
         :icon="Users"
-        tone="success"
+        tone="accent"
       />
     </div>
 
-    <!-- Main Content: دایرکتوری و کارت‌های اتحادیه‌ها -->
-    <div class="tab-content">
-      <!-- Filter Bar -->
-      <PanelCard class="filter-panel-card">
-        <div class="filter-bar">
-          <div class="search-input-wrap">
-            <Search class="search-icon" />
-            <input
-              v-model="query"
-              type="text"
-              placeholder="جستجو با نام اتحادیه، کد صنف، رئیس یا آدرس..."
-              class="filter-input"
-              data-testid="unions-search-input"
-            />
-          </div>
-
-          <div class="category-pill-group">
-            <button
-              type="button"
-              :class="['pill-btn', { 'is-pill-active': categoryFilter === 'all' }]"
-              @click="categoryFilter = 'all'"
-            >
-              همه ({{ fa(unionsStore.totalUnions) }})
-            </button>
-            <button
-              type="button"
-              :class="['pill-btn', { 'is-pill-active': categoryFilter === 'distributive' }]"
-              @click="categoryFilter = 'distributive'"
-            >
-              توزیعی - خدماتی
-            </button>
-            <button
-              type="button"
-              :class="['pill-btn', { 'is-pill-active': categoryFilter === 'productive' }]"
-              @click="categoryFilter = 'productive'"
-            >
-              تولیدی - خدماتی
-            </button>
-          </div>
-        </div>
-      </PanelCard>
-
-      <!-- View: CARDS (نمای اختصاصی کارتی اتحادیه‌ها) -->
-      <div class="unions-card-grid">
-        <div
-          v-for="u in paginatedList"
-          :key="u.id"
-          class="union-card"
-          data-testid="union-registry-card"
+    <!-- Filter & Search Bar -->
+    <div class="toolbar-card shadow-card">
+      <div class="category-pills" role="tablist" aria-label="فیلتر بر اساس رسته صنفی">
+        <button
+          type="button"
+          class="filter-pill"
+          :class="{ active: unionsStore.selectedCategoryId === 'all' }"
+          data-testid="filter-category-all"
+          @click="selectCategoryFilter('all')"
         >
-          <div class="card-top">
-            <span :class="['cat-badge', `cat-${u.category}`]">
-              {{ u.categoryLabel }}
-            </span>
-          </div>
+          <span>همه اتحادیه‌ها</span>
+          <span class="pill-count">{{ fa(unionsStore.totalUnions) }}</span>
+        </button>
 
-          <h4 class="union-title" :title="u.name">{{ u.name }}</h4>
-
-          <div class="card-meta">
-            <div class="meta-row">
-              <User class="meta-icon" />
-              <span class="meta-lbl">رئیس اتحادیه:</span>
-              <span class="meta-val font-bold">{{ u.presidentName }}</span>
-            </div>
-
-            <div class="meta-row">
-              <Phone class="meta-icon" />
-              <span class="meta-lbl">شماره تماس:</span>
-              <span class="meta-val ltr-text">{{ u.phone }}</span>
-            </div>
-
-            <div class="meta-row address-row">
-              <MapPin class="meta-icon" />
-              <span class="meta-lbl">نشانی:</span>
-              <span class="meta-val address-val" :title="u.address">{{ u.address }}</span>
-            </div>
-          </div>
-
-          <div class="card-stats-strip">
-            <div class="stat-col">
-              <span class="stat-num">{{ fa(u.activeMembersCount) }}</span>
-              <span class="stat-lbl">اعضای فعال</span>
-            </div>
-            <div class="stat-col">
-              <span class="stat-num text-warning">{{ fa(u.activeWarningsCount) }}</span>
-              <span class="stat-lbl">اخطار جاری</span>
-            </div>
-            <div class="stat-col">
-              <span class="stat-num text-destructive">{{ fa(u.sealedCount) }}</span>
-              <span class="stat-lbl">پلمپ شده</span>
-            </div>
-            <div
-              class="stat-col is-clickable"
-              @click="openUnionUsers(u)"
-              title="مشاهده کاربران این اتحادیه"
-            >
-              <span class="stat-num text-primary">{{ fa(u.usersCount) }}</span>
-              <span class="stat-lbl">کاربر سامانه</span>
-            </div>
-          </div>
-
-          <div class="card-actions">
-            <button
-              type="button"
-              class="btn-detail"
-              @click="openUnionUsers(u)"
-              data-testid="btn-view-union-detail"
-              title="مشاهده و مدیریت کاربران این اتحادیه"
-            >
-              <Users class="icon-xxs" />
-              <span>مشاهده و مدیریت ({{ fa(u.usersCount) }})</span>
-            </button>
-            <button
-              type="button"
-              class="btn-edit-union"
-              @click="openEditUnion(u)"
-              title="ویرایش اطلاعات اتحادیه"
-              data-testid="btn-edit-union-info"
-            >
-              <Edit class="icon-xxs" />
-              <span>ویرایش اطلاعات</span>
-            </button>
-            <button
-              type="button"
-              class="btn-delete-union"
-              @click="openDeleteUnionConfirm(u)"
-              title="حذف اتحادیه"
-              data-testid="btn-delete-union"
-            >
-              <Trash2 class="icon-xxs" />
-              <span>حذف</span>
-            </button>
-          </div>
-        </div>
+        <button
+          v-for="cat in unionsStore.categoryCounts"
+          :key="cat.lookup.id"
+          type="button"
+          class="filter-pill"
+          :class="{ active: unionsStore.selectedCategoryId === cat.lookup.id }"
+          :data-testid="`filter-category-${cat.lookup.id}`"
+          @click="selectCategoryFilter(cat.lookup.id)"
+        >
+          <span>{{ cat.lookup.title }}</span>
+          <span class="pill-count">{{ fa(cat.count) }}</span>
+        </button>
       </div>
 
-      <!-- Empty State -->
-      <div v-if="filteredList.length === 0" class="empty-unions-state">
-        <p>هیچ اتحادیه‌ای منطبق با جستجو و فیلتر انتخاب‌شده یافت نشد.</p>
-      </div>
-
-      <!-- Pagination Controls -->
-      <div v-if="totalPages > 1" class="unions-pagination-wrap" dir="rtl">
-        <div class="pagination-info">
-          نمایش {{ fa((currentPage - 1) * itemsPerPage + 1) }} تا {{ fa(Math.min(currentPage * itemsPerPage, filteredList.length)) }} از {{ fa(filteredList.length) }} اتحادیه
-        </div>
-        <q-pagination
-          v-model="currentPage"
-          :max="totalPages"
-          :max-pages="6"
-          direction-links
-          boundary-links
-          color="primary"
-          active-color="primary"
-          gutter="4px"
-          class="custom-q-pagination"
+      <div class="search-box-wrap">
+        <BaseInput
+          v-model="unionsStore.searchQuery"
+          normalize-mode="persian"
+          :prefix-icon="Search"
+          test-id="input-search-unions"
         />
       </div>
     </div>
 
-    <!-- Modal: مدیریت / ایجاد کاربر اتحادیه -->
-    <UnionUserManageDialog
-      v-model="showUserModal"
-      :user="selectedUserForEdit"
-      :default-union-id="selectedUnionForNewUser"
-    />
+    <!-- Loading / Error / Empty / Data States -->
+    <div
+      v-if="unionsStore.loadingUnions && unionsStore.unions.length === 0"
+      class="state-box shadow-card"
+      data-testid="unions-loading-state"
+    >
+      <q-spinner-dots color="primary" size="2.5rem" />
+      <p class="state-title">در حال دریافت اطلاعات اتحادیه‌ها از سرور...</p>
+    </div>
 
-    <!-- Modal: ویرایش یا ایجاد اطلاعات اتحادیه -->
-    <EditUnionInfoDialog
-      v-model="showEditUnionModal"
-      :union="selectedUnionForEdit"
-    />
+    <div
+      v-else-if="unionsStore.fetchError && unionsStore.unions.length === 0"
+      class="state-box error shadow-card"
+      data-testid="unions-error-state"
+    >
+      <AlertTriangle class="state-icon" />
+      <p class="state-title">{{ unionsStore.fetchError }}</p>
+      <BaseButton
+        variant="primary"
+        :icon="RefreshCw"
+        label="تلاش مجدد"
+        test-id="btn-retry-unions"
+        @click="handleRefresh"
+      />
+    </div>
 
-    <!-- Modal: تایید دو مرحله‌ای حذف اتحادیه -->
-    <DeleteUnionConfirmDialog
-      v-model="showDeleteConfirmModal"
-      :union="selectedUnionForDelete"
-    />
+    <div
+      v-else-if="paginatedUnions.length === 0"
+      class="state-box shadow-card"
+      data-testid="unions-empty-state"
+    >
+      <Building2 class="state-icon muted" />
+      <p class="state-title">هیچ اتحادیه‌ای با فیلترهای انتخاب‌شده یافت نشد.</p>
+      <BaseButton
+        v-if="canManageUnions && unionsStore.unions.length === 0"
+        variant="primary"
+        :icon="Plus"
+        label="ثبت اولین اتحادیه"
+        test-id="btn-empty-create-union"
+        @click="openCreateUnionDialog"
+      />
+    </div>
 
-    <!-- Modal: مدیریت کاربران و پروفایل اختصاصی اتحادیه -->
-    <q-dialog v-model="showDetailModal">
-      <q-card v-if="selectedUnionDetail" class="union-detail-dialog" dir="rtl">
-        <q-card-section class="detail-header">
-          <div class="header-right-side">
+    <template v-else>
+      <div class="unions-grid" data-testid="unions-cards-grid">
+        <article
+          v-for="union in paginatedUnions"
+          :key="union.id"
+          class="union-card shadow-card"
+          :class="{ 'is-disabled': union.disabled }"
+          :data-testid="`union-card-${union.id}`"
+        >
+          <div class="card-top">
+            <div class="union-title-row">
+              <div class="union-avatar">
+                <Building2 class="avatar-icon" />
+              </div>
+              <div class="title-meta">
+                <h2 class="union-name">{{ union.name }}</h2>
+                <div class="badges-row">
+                  <span class="category-badge">
+                    {{ union.categoryTitle || 'بدون رسته' }}
+                  </span>
+                  <span v-if="union.disabled" class="status-badge disabled">غیرفعال</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="union-details-list">
+            <div class="detail-row">
+              <UserCheck class="detail-icon" />
+              <span class="detail-label">رئیس اتحادیه:</span>
+              <span class="detail-value">{{ union.presidentName || 'ثبت نشده' }}</span>
+            </div>
+            <div class="detail-row">
+              <Phone class="detail-icon" />
+              <span class="detail-label">تلفن تماس:</span>
+              <span class="detail-value ltr-value">{{ union.phone || 'ثبت نشده' }}</span>
+            </div>
+            <div class="detail-row detail-row--address">
+              <MapPin class="detail-icon" />
+              <span class="detail-label">نشانی:</span>
+              <span class="detail-value address-full">
+                {{ union.address || 'ثبت نشده' }}
+              </span>
+            </div>
+          </div>
+
+          <div class="metrics-strip">
+            <div class="metric-cell">
+              <span class="metric-value">{{ faNum(union.activeMembersCount) }}</span>
+              <span class="metric-label">واحد صنفی</span>
+            </div>
+            <div class="metric-cell warning">
+              <span class="metric-value">{{ faNum(union.activeWarningsCount) }}</span>
+              <span class="metric-label">اخطار فعال</span>
+            </div>
+            <div class="metric-cell danger">
+              <span class="metric-value">{{ faNum(union.sealedCount) }}</span>
+              <span class="metric-label">پلمب‌شده</span>
+            </div>
+            <div class="metric-cell accent">
+              <span class="metric-value">{{ faNum(union.usersCount) }}</span>
+              <span class="metric-label">کاربر سامانه</span>
+            </div>
+          </div>
+
+          <div class="card-actions">
+            <BaseButton
+              variant="soft-primary"
+              size="sm"
+              :icon="Users"
+              label="جزئیات و کاربران"
+              :test-id="`btn-detail-${union.id}`"
+              @click="openUnionDetail(union)"
+            />
+
+            <div v-if="canManageUnions" class="icon-actions">
+              <BaseButton
+                variant="secondary"
+                size="sm"
+                :icon="Pencil"
+                title="ویرایش مشخصات اتحادیه"
+                :test-id="`btn-edit-union-${union.id}`"
+                @click="openEditUnionDialog(union)"
+              />
+              <BaseButton
+                v-if="canDeleteUnion"
+                variant="soft-danger"
+                size="sm"
+                :icon="Trash2"
+                title="حذف اتحادیه"
+                :test-id="`btn-delete-union-${union.id}`"
+                @click="openDeleteUnionDialog(union)"
+              />
+            </div>
+          </div>
+        </article>
+      </div>
+
+      <!-- Pagination -->
+      <div v-if="totalPages > 1" class="pagination-bar" data-testid="unions-pagination">
+        <BaseButton
+          variant="secondary"
+          size="sm"
+          :icon="ChevronRight"
+          label="صفحه قبل"
+          :disable="currentPage <= 1"
+          test-id="btn-prev-page"
+          @click="goToPage(currentPage - 1)"
+        />
+        <span class="page-indicator">
+          صفحه {{ fa(currentPage) }} از {{ fa(totalPages) }}
+        </span>
+        <BaseButton
+          variant="secondary"
+          size="sm"
+          :icon="ChevronLeft"
+          label="صفحه بعد"
+          :disable="currentPage >= totalPages"
+          test-id="btn-next-page"
+          @click="goToPage(currentPage + 1)"
+        />
+      </div>
+    </template>
+
+    <!-- Union Detail & Users Modal -->
+    <q-dialog v-model="showDetailDialog">
+      <div v-if="selectedUnion" class="detail-modal-card" data-testid="union-detail-dialog">
+        <div class="detail-header">
+          <div class="detail-title-group">
             <div class="detail-icon-wrap">
-              <Building2 class="icon-md" />
+              <Building2 class="detail-header-icon" />
             </div>
             <div>
-              <span :class="['cat-badge', `cat-${selectedUnionDetail.category}`]">
-                {{ selectedUnionDetail.categoryLabel }}
+              <h2 class="detail-title">{{ selectedUnion.name }}</h2>
+              <div class="detail-badges">
+                <span class="category-badge">
+                  {{ selectedUnion.categoryTitle || 'بدون رسته' }}
+                </span>
+                <span v-if="selectedUnion.disabled" class="status-badge disabled">غیرفعال</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="detail-header-actions">
+            <BaseButton
+              v-if="canManageUnions"
+              variant="secondary"
+              size="sm"
+              :icon="Pencil"
+              label="ویرایش اتحادیه"
+              test-id="btn-detail-edit-union"
+              @click="openEditUnionDialog(selectedUnion)"
+            />
+            <BaseButton
+              variant="ghost"
+              size="xs"
+              :icon="X"
+              test-id="btn-close-union-detail"
+              @click="showDetailDialog = false"
+            />
+          </div>
+        </div>
+
+        <div class="detail-body">
+          <div class="info-summary-grid">
+            <div class="info-tile">
+              <span class="tile-label">رئیس اتحادیه</span>
+              <span class="tile-value">{{ selectedUnion.presidentName || 'ثبت نشده' }}</span>
+            </div>
+            <div class="info-tile">
+              <span class="tile-label">تلفن تماس</span>
+              <span class="tile-value ltr-value">{{ selectedUnion.phone || 'ثبت نشده' }}</span>
+            </div>
+            <div class="info-tile">
+              <span class="tile-label">واحدهای صنفی</span>
+              <span class="tile-value">{{ faNum(selectedUnion.activeMembersCount) }} واحد</span>
+            </div>
+            <div class="info-tile">
+              <span class="tile-label">اخطارها / پلمب‌ها</span>
+              <span class="tile-value">
+                {{ faNum(selectedUnion.activeWarningsCount) }} اخطار /
+                {{ faNum(selectedUnion.sealedCount) }} پلمب
               </span>
-              <h3 class="detail-title">مدیریت کاربران و دسترسی‌های اتحادیه</h3>
             </div>
-          </div>
-          <button type="button" class="btn-close-header" @click="showDetailModal = false" aria-label="بستن">
-            <X class="icon-sm" />
-          </button>
-        </q-card-section>
-
-        <q-separator />
-
-        <q-card-section class="detail-body">
-          <div class="detail-grid">
-            <div class="detail-item">
-              <span class="lbl">رئیس اتحادیه:</span>
-              <span class="val font-bold">{{ selectedUnionDetail.presidentName }}</span>
-            </div>
-            <div class="detail-item">
-              <span class="lbl">شماره تماس دفتر:</span>
-              <span class="val ltr-text font-bold">{{ selectedUnionDetail.phone }}</span>
-            </div>
-            <div class="detail-item full">
-              <span class="lbl">نشانی دفتر مرکزی:</span>
-              <span class="val">{{ selectedUnionDetail.address }}</span>
+            <div class="info-tile full-width">
+              <span class="tile-label">نشانی دفتر اتحادیه</span>
+              <span class="tile-value">{{ selectedUnion.address || 'ثبت نشده' }}</span>
             </div>
           </div>
 
-          <div class="union-users-list-section">
-            <div class="section-head">
-              <h4 class="section-title">کاربران دارای دسترسی در این اتحادیه:</h4>
-              <button
-                type="button"
-                class="btn-mini-add"
-                @click="openCreateUser(selectedUnionDetail.id)"
-              >
-                <Plus class="icon-xxs" />
-                <span>تعریف کاربر جدید</span>
-              </button>
+          <div class="users-section">
+            <div class="users-section-header">
+              <div>
+                <h3 class="users-section-title">کاربران و اپراتورهای اتحادیه</h3>
+              </div>
+              <BaseButton
+                v-if="canManageUnionUsers(selectedUnion.id)"
+                variant="primary"
+                size="sm"
+                :icon="UserPlus"
+                label="افزودن کاربر جدید"
+                test-id="btn-add-union-user"
+                @click="openAddUserDialog(selectedUnion.id)"
+              />
             </div>
 
-            <div class="users-list">
+            <div v-if="unionsStore.loadingUsers && selectedUnionUsers.length === 0" class="users-loading">
+              <q-spinner-dots color="primary" size="1.8rem" />
+              <span>در حال بارگذاری لیست کاربران...</span>
+            </div>
+
+            <div v-else-if="selectedUnionUsers.length === 0" class="users-empty" data-testid="union-users-empty">
+              <Lock class="empty-lock-icon" />
+              <span>هنوز هیچ کاربری برای این اتحادیه تعریف نشده است.</span>
+            </div>
+
+            <div v-else class="users-list" data-testid="union-users-list">
               <div
-                v-for="usr in unionsStore.getUsersForUnion(selectedUnionDetail.id)"
+                v-for="usr in selectedUnionUsers"
                 :key="usr.id"
-                class="user-row"
+                class="user-row-card"
+                :data-testid="`union-user-row-${usr.id}`"
               >
-                <div class="user-row-header">
-                  <div class="user-info">
-                    <UserCheck class="icon-xs text-primary" />
-                    <strong>{{ usr.fullName }}</strong>
-                    <span class="user-role-badge">({{ usr.roleTitle }})</span>
-                    <span v-if="usr.username" class="user-uname ltr-text font-sm font-mono text-primary font-bold">@{{ usr.username }}</span>
-                    <span class="user-tel ltr-text font-sm">{{ usr.mobile }}</span>
-                    <span class="user-nat ltr-text font-sm">کدملی: {{ usr.nationalId }}</span>
+                <div class="user-main-info">
+                  <div class="user-name-line">
+                    <span class="user-full-name">{{ usr.fullName }}</span>
+                    <span class="user-role-badge" :class="{ 'badge-all-unions': usr.isAllUnions }">
+                      {{ usr.isAllUnions ? 'بازرس کلیه اتحادیه‌ها' : usr.roleTitle }}
+                    </span>
+                    <span
+                      class="user-status-badge"
+                      :class="usr.isActive ? 'active' : 'inactive'"
+                    >
+                      {{ usr.isActive ? 'فعال' : 'غیرفعال' }}
+                    </span>
                   </div>
-                  <div class="user-row-actions">
-                    <button
-                      type="button"
-                      :class="['status-toggle-mini', { 'is-active': usr.isActive }]"
-                      @click="unionsStore.toggleUnionUserStatus(usr.id)"
-                      :title="usr.isActive ? 'غیرفعال‌سازی کاربر' : 'فعال‌سازی کاربر'"
-                    >
-                      <component :is="usr.isActive ? Unlock : Lock" class="icon-xxs" />
-                      <span>{{ usr.isActive ? 'فعال' : 'غیرفعال' }}</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="btn-edit-mini"
-                      @click="openEditUser(usr)"
-                    >
-                      <Edit class="icon-xxs" />
-                      <span>ویرایش</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="btn-delete-mini"
-                      @click="confirmDeleteUnionUser(usr)"
-                      title="حذف حساب کاربر"
-                    >
-                      <Trash2 class="icon-xxs" />
-                      <span>حذف</span>
-                    </button>
+
+                  <div class="user-meta-line">
+                    <span class="meta-chip ltr-value">@{{ usr.username }}</span>
+                    <span class="meta-chip ltr-value">{{ usr.phoneNumber }}</span>
+                    <span class="meta-chip ltr-value">کد ملی: {{ usr.nationalCode }}</span>
                   </div>
                 </div>
 
-                <div class="user-perms-row">
-                  <span class="perms-label">دسترسی‌ها:</span>
-                  <div class="perms-chips">
-                    <span v-if="usr.permissions.canEditOperator" class="perm-chip green">
-                      ویرایش ۵ فیلد
-                    </span>
-                    <span v-if="usr.permissions.canDraftDismissal" class="perm-chip blue">
-                      صدور منع پیگیری
-                    </span>
-                    <span v-if="usr.permissions.canDraftSealRequest" class="perm-chip red">
-                      تقاضای پلمپ
-                    </span>
-                    <span v-if="usr.permissions.canViewReports" class="perm-chip yellow">
-                      گزارشات صنف
-                    </span>
-                  </div>
+                <div v-if="canManageUnionUsers(selectedUnion.id)" class="user-row-actions">
+                  <BaseButton
+                    v-if="canManageUnions || !usr.isAllUnions"
+                    :variant="usr.isActive ? 'success-pill' : 'neutral-pill'"
+                    size="xs"
+                    :loading="togglingUserId === usr.id"
+                    :label="usr.isActive ? 'فعال' : 'غیرفعال'"
+                    :test-id="`btn-toggle-union-user-${usr.id}`"
+                    @click="handleToggleUserStatus(usr)"
+                  />
+                  <BaseButton
+                    v-if="canManageUnions || !usr.isAllUnions"
+                    variant="secondary"
+                    size="xs"
+                    :icon="Pencil"
+                    label="ویرایش"
+                    :test-id="`btn-edit-union-user-${usr.id}`"
+                    @click="openEditUserDialog(usr)"
+                  />
+                  <BaseButton
+                    v-if="canManageUnions || !usr.isAllUnions"
+                    variant="soft-danger"
+                    size="xs"
+                    :icon="Trash2"
+                    title="حذف کاربر"
+                    :loading="deletingUserId === usr.id"
+                    :test-id="`btn-delete-union-user-${usr.id}`"
+                    @click="handleQuickDeleteUser(usr)"
+                  />
+                  <span v-else class="global-inspector-tag">
+                    بازرس سراسری سامانه
+                  </span>
                 </div>
-              </div>
-
-              <div
-                v-if="unionsStore.getUsersForUnion(selectedUnionDetail.id).length === 0"
-                class="empty-users"
-              >
-                هنوز کاربری برای این اتحادیه ثبت نشده است. با دکمه «تعریف کاربر جدید» می‌توانید حساب ایجاد فرمایید.
               </div>
             </div>
           </div>
-        </q-card-section>
-
-        <q-separator />
-
-        <q-card-actions align="right">
-          <button
-            type="button"
-            class="btn-close-detail"
-            @click="showDetailModal = false"
-          >
-            بستن
-          </button>
-        </q-card-actions>
-      </q-card>
+        </div>
+      </div>
     </q-dialog>
+
+    <!-- Modals -->
+    <EditUnionInfoDialog
+      v-model="showEditUnionDialog"
+      :union="unionToEdit"
+    />
+
+    <DeleteUnionConfirmDialog
+      v-model="showDeleteUnionDialog"
+      :union="unionToDelete"
+      @deleted="handleUnionDeleted"
+    />
+
+    <UnionUserManageDialog
+      v-model="showUserDialog"
+      :union-id="userTargetUnionId"
+      :union-name="userTargetUnionId ? unionsStore.getUnionById(userTargetUnionId)?.name : undefined"
+      :editing-user="userToEdit"
+    />
   </div>
 </template>
 
 <style scoped lang="scss">
-.unions-management-page {
+.unions-page {
   display: flex;
   flex-direction: column;
   gap: 1.5rem;
+  max-width: 80rem;
+  margin-inline: auto;
+  width: 100%;
+}
 
-  :deep(.page-title) {
-    white-space: nowrap !important;
-
-    @media (max-width: 768px) {
-      font-size: 1.25rem !important;
-    }
-
-    @media (max-width: 480px) {
-      font-size: clamp(0.9rem, 4.4vw, 1.1rem) !important;
-    }
-
-    @media (max-width: 360px) {
-      font-size: 0.85rem !important;
-    }
-  }
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
 }
 
 .kpi-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 1rem;
-
-  @media (max-width: 1024px) {
-    grid-template-columns: repeat(2, 1fr);
-  }
-  @media (max-width: 640px) {
-    grid-template-columns: 1fr;
-  }
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 0.875rem;
 }
 
-.submodules-tabs-wrap {
+.toolbar-card {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
-  background-color: var(--muted);
-  padding: 0.375rem;
-  border-radius: var(--radius-lg);
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.875rem;
+  padding: 0.875rem 1rem;
+  border-radius: var(--radius-xl);
   border: 1px solid var(--border);
+  background-color: var(--card);
 }
 
-.submodule-tab-btn {
+.category-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.filter-pill {
   display: inline-flex;
   align-items: center;
-  gap: 0.5rem;
-  padding: 0.625rem 1rem;
-  border-radius: var(--radius-md);
-  border: none;
-  background: none;
-  color: var(--muted-foreground);
-  font-size: 0.8125rem;
-  font-weight: 500;
-  cursor: pointer;
-  transition: all 0.15s ease;
-
-  &:hover {
-    color: var(--foreground);
-    background-color: oklch(from var(--card) l c h / 50%);
-  }
-
-  &.is-active {
-    background-color: var(--card);
-    color: var(--foreground);
-    font-weight: 700;
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
-
-    .tab-icon {
-      color: var(--primary);
-    }
-    .tab-counter {
-      background-color: oklch(from var(--primary) l c h / 12%);
-      color: var(--primary);
-    }
-  }
-}
-
-.tab-icon {
-  width: 1.125rem;
-  height: 1.125rem;
-}
-
-.tab-counter {
-  font-size: 0.6875rem;
-  padding: 0.125rem 0.5rem;
+  gap: 0.45rem;
+  padding: 0.42rem 0.85rem;
   border-radius: 9999px;
-  background-color: oklch(from var(--muted-foreground) l c h / 20%);
-  color: var(--muted-foreground);
+  border: 1px solid var(--border);
+  background-color: var(--background);
+  color: var(--foreground);
+  font-family: inherit;
+  font-size: 0.8rem;
   font-weight: 600;
-}
-
-.action-btn-primary {
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
-  border-radius: var(--radius-md);
-  border: none;
-  background-color: var(--primary);
-  color: var(--primary-foreground);
-  padding: 0.5rem 1rem;
-  font-size: 0.8125rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: opacity 0.15s ease;
-
-  &:hover {
-    opacity: 0.9;
-  }
-}
-
-.filter-panel-card {
-  margin-bottom: 1.25rem;
-}
-
-.filter-bar {
-  display: flex;
-  align-items: center;
-  gap: 1rem;
-  flex-wrap: wrap;
-}
-
-.search-input-wrap {
-  flex: 1;
-  min-width: 16rem;
-  position: relative;
-  display: flex;
-  align-items: center;
-
-  .search-icon {
-    position: absolute;
-    right: 0.75rem;
-    width: 1.1rem;
-    height: 1.1rem;
-    color: var(--muted-foreground);
-    pointer-events: none;
-  }
-
-  .filter-input {
-    width: 100%;
-    padding: 0.55rem 0.75rem;
-    padding-inline-start: 2.25rem;
-    border-radius: var(--radius-md);
-    border: 1px solid var(--border);
-    background-color: var(--background);
-    color: var(--foreground);
-    font-family: inherit;
-    font-size: 0.875rem;
-
-    &:focus {
-      outline: none;
-      border-color: var(--primary);
-    }
-  }
-}
-
-.category-pill-group {
-  display: flex;
-  gap: 0.35rem;
-  background-color: var(--muted);
-  padding: 0.25rem;
-  border-radius: var(--radius-md);
-}
-
-.pill-btn {
-  padding: 0.35rem 0.75rem;
-  border-radius: var(--radius-sm);
-  border: none;
-  background: none;
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: var(--muted-foreground);
   cursor: pointer;
   transition: all 0.15s ease;
 
   &:hover {
-    color: var(--foreground);
-  }
-
-  &.is-pill-active {
-    background-color: var(--card);
-    color: var(--primary);
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
-  }
-}
-
-.view-mode-toggle {
-  display: flex;
-  gap: 0.25rem;
-  margin-inline-start: auto;
-}
-
-.view-btn {
-  display: grid;
-  place-items: center;
-  padding: 0.45rem;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--card);
-  color: var(--muted-foreground);
-  cursor: pointer;
-
-  &.is-active {
-    background-color: var(--primary);
-    color: var(--primary-foreground);
     border-color: var(--primary);
   }
+
+  &.active {
+    background-color: var(--primary);
+    border-color: var(--primary);
+    color: var(--primary-foreground);
+
+    .pill-count {
+      background-color: rgba(255, 255, 255, 0.22);
+      color: var(--primary-foreground);
+    }
+  }
+
+  .pill-count {
+    padding: 0.08rem 0.45rem;
+    border-radius: 9999px;
+    background-color: var(--muted);
+    color: var(--muted-foreground);
+    font-size: 0.72rem;
+    font-weight: 700;
+  }
 }
 
-.unions-card-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 1rem;
+.search-box-wrap {
+  width: min(360px, 100%);
+}
 
-  @media (max-width: 1200px) {
-    grid-template-columns: repeat(2, 1fr);
+.state-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  padding: 3rem 1.5rem;
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--border);
+  background-color: var(--card);
+  text-align: center;
+
+  &.error {
+    border-color: oklch(from var(--destructive) l c h / 40%);
+    color: var(--destructive);
   }
-  @media (max-width: 640px) {
-    grid-template-columns: 1fr;
+
+  .state-icon {
+    width: 2.5rem;
+    height: 2.5rem;
+
+    &.muted {
+      color: var(--muted-foreground);
+    }
   }
+
+  .state-title {
+    margin: 0;
+    font-size: 0.92rem;
+    font-weight: 600;
+  }
+}
+
+.unions-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+  gap: 1rem;
 }
 
 .union-card {
   display: flex;
   flex-direction: column;
-  background-color: var(--card);
+  gap: 0.875rem;
+  padding: 1.05rem;
+  border-radius: var(--radius-xl);
   border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  padding: 1.1rem;
-  transition: transform 0.15s ease, box-shadow 0.15s ease;
+  background-color: var(--card);
+  transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
 
   &:hover {
+    border-color: oklch(from var(--primary) l c h / 45%);
     transform: translateY(-2px);
-    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.08);
+  }
+
+  &.is-disabled {
+    opacity: 0.75;
   }
 }
 
-.card-top {
+.union-title-row {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 0.6rem;
+  align-items: flex-start;
+  gap: 0.75rem;
 }
 
-.cat-badge {
-  font-size: 0.6875rem;
-  font-weight: 700;
-  padding: 0.15rem 0.5rem;
-  border-radius: 9999px;
+.union-avatar {
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: var(--radius-md);
+  background-color: oklch(from var(--primary) l c h / 12%);
+  color: var(--primary);
+  flex-shrink: 0;
 
-  &.cat-distributive {
-    background-color: oklch(from var(--primary) l c h / 12%);
-    color: var(--primary);
-    border: 1px solid oklch(from var(--primary) l c h / 25%);
-  }
-  &.cat-productive {
-    background-color: oklch(from var(--accent) l c h / 18%);
-    color: var(--accent-foreground);
-    border: 1px solid oklch(from var(--accent) l c h / 30%);
+  .avatar-icon {
+    width: 1.25rem;
+    height: 1.25rem;
   }
 }
 
-.code-badge {
-  font-size: 0.6875rem;
-  font-weight: 700;
-  font-family: monospace;
-  color: var(--muted-foreground);
-  background-color: var(--muted);
-  padding: 0.1rem 0.35rem;
-  border-radius: var(--radius-sm);
+.title-meta {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
-.union-title {
-  margin: 0 0 0.75rem;
+.union-name {
+  margin: 0 0 0.35rem;
   font-size: 0.95rem;
-  font-weight: 800;
+  font-weight: 700;
+  line-height: 1.4;
   color: var(--foreground);
-  line-height: 1.35;
-  height: 2.7rem;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
 }
 
-.card-meta {
+.badges-row,
+.detail-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.category-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.15rem 0.55rem;
+  border-radius: 9999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  background-color: oklch(from var(--primary) l c h / 12%);
+  color: var(--primary);
+}
+
+.status-badge.disabled {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.15rem 0.55rem;
+  border-radius: 9999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  background-color: oklch(from var(--destructive) l c h / 12%);
+  color: var(--destructive);
+}
+
+.union-details-list {
   display: flex;
   flex-direction: column;
-  gap: 0.35rem;
-  margin-bottom: 0.85rem;
-  background-color: var(--muted);
-  padding: 0.65rem 0.75rem;
-  border-radius: var(--radius-md);
-  font-size: 0.75rem;
+  gap: 0.45rem;
+  font-size: 0.8rem;
 }
 
-.meta-row {
+.detail-row {
   display: flex;
   align-items: center;
   gap: 0.4rem;
+  min-width: 0;
 
-  &.address-row {
+  &.detail-row--address {
     align-items: flex-start;
 
-    .meta-icon {
-      margin-top: 0.2rem;
+    .detail-icon,
+    .detail-label {
+      margin-block-start: 0.15rem;
     }
   }
 
-  .meta-icon {
-    width: 0.85rem;
-    height: 0.85rem;
+  .detail-icon {
+    width: 0.9rem;
+    height: 0.9rem;
     color: var(--muted-foreground);
     flex-shrink: 0;
   }
-  .meta-lbl {
+
+  .detail-label {
     color: var(--muted-foreground);
     flex-shrink: 0;
   }
-  .meta-val {
+
+  .detail-value {
     color: var(--foreground);
+    font-weight: 600;
+    min-width: 0;
+  }
 
-    &.address-val {
-      line-height: 1.45;
-      word-break: break-word;
-      white-space: normal;
-    }
+  .address-full {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.55;
   }
 }
 
-.card-stats-strip {
+.ltr-value {
+  direction: ltr;
+  unicode-bidi: plaintext;
+}
+
+.metrics-strip {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  gap: 0.25rem;
-  padding: 0.5rem 0;
-  border-top: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
-  margin-bottom: 0.85rem;
+  gap: 0.4rem;
+  padding: 0.65rem 0.5rem;
+  border-radius: var(--radius-md);
+  background-color: var(--muted);
+  border: 1px solid var(--border);
   text-align: center;
-}
 
-.stat-col {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-
-  &.is-clickable {
-    cursor: pointer;
-    border-radius: var(--radius-sm);
-    transition: background-color 0.15s ease;
-
-    &:hover {
-      background-color: oklch(from var(--primary) l c h / 12%);
-    }
+  .metric-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
   }
 
-  .stat-num {
-    font-size: 0.875rem;
+  .metric-value {
+    font-size: 0.9rem;
     font-weight: 800;
     color: var(--foreground);
   }
-  .stat-lbl {
-    font-size: 0.625rem;
+
+  .metric-label {
+    font-size: 0.68rem;
     color: var(--muted-foreground);
-    margin-top: 0.1rem;
+  }
+
+  .metric-cell.warning .metric-value {
+    color: var(--warning);
+  }
+
+  .metric-cell.danger .metric-value {
+    color: var(--destructive);
+  }
+
+  .metric-cell.accent .metric-value {
+    color: var(--primary);
   }
 }
 
 .card-actions {
   display: flex;
   align-items: center;
-  gap: 0.35rem;
-  margin-top: auto;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-block-start: auto;
+  padding-block-start: 0.35rem;
+  border-block-start: 1px solid var(--border);
+
+  .icon-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
 }
 
-.btn-detail,
-.btn-edit-union,
-.btn-delete-union {
-  display: inline-flex;
+.pagination-bar {
+  display: flex;
   align-items: center;
   justify-content: center;
-  gap: 0.25rem;
-  padding: 0.45rem 0.3rem;
-  border-radius: var(--radius-md);
-  font-size: 0.72rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.15s ease;
-  white-space: nowrap;
-  box-sizing: border-box;
+  gap: 0.875rem;
+  padding: 0.5rem 0 1rem;
 
-  span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-}
-
-.btn-detail {
-  flex: 1.15 1 0;
-  min-width: 0;
-  border: 1px solid var(--border);
-  background: var(--card);
-  color: var(--foreground);
-
-  &:hover {
-    background-color: var(--muted);
-    border-color: var(--primary);
-    color: var(--primary);
-  }
-}
-
-.btn-edit-union {
-  flex: 1 1 0;
-  min-width: 0;
-  border: 1px solid oklch(from var(--primary) l c h / 20%);
-  background-color: oklch(from var(--primary) l c h / 10%);
-  color: var(--primary);
-
-  &:hover {
-    background-color: oklch(from var(--primary) l c h / 18%);
-  }
-}
-
-.btn-delete-union {
-  flex: 0.85 1 0;
-  min-width: 0;
-  border: 1px solid oklch(from var(--destructive) l c h / 25%);
-  background-color: oklch(from var(--destructive) l c h / 8%);
-  color: var(--destructive);
-
-  &:hover {
-    background-color: oklch(from var(--destructive) l c h / 16%);
-  }
-}
-
-/* Pagination & Empty State */
-.unions-pagination-wrap {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  padding: 1.25rem 1rem;
-  background-color: var(--card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  margin-top: 1rem;
-
-  @media (min-width: 640px) {
-    flex-direction: row;
-  }
-
-  .pagination-info {
-    font-size: 0.825rem;
-    font-weight: 600;
+  .page-indicator {
+    font-size: 0.82rem;
+    font-weight: 700;
     color: var(--muted-foreground);
   }
 }
 
-:deep(.custom-q-pagination) {
-  .q-btn {
-    border-radius: var(--radius-md);
-    font-weight: 700;
-    font-size: 0.825rem;
-  }
-}
-
-.empty-unions-state {
-  padding: 3rem 1rem;
-  text-align: center;
-  background-color: var(--card);
-  border: 1px dashed var(--border);
-  border-radius: var(--radius-lg);
-  color: var(--muted-foreground);
-  font-size: 0.875rem;
-  margin-top: 1rem;
-}
-
-.ltr-text {
-  direction: ltr;
-  text-align: left;
-}
-
-.role-pill {
-  font-size: 0.75rem;
-  font-weight: 600;
-  padding: 0.15rem 0.5rem;
-  background-color: var(--muted);
-  border-radius: var(--radius-sm);
-}
-
-.perms-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem;
-}
-
-.perm-chip {
-  font-size: 0.625rem;
-  padding: 0.1rem 0.4rem;
-  border-radius: 3px;
-  font-weight: 600;
-
-  &.green { background: #dcfce7; color: #166534; }
-  &.blue { background: #dbeafe; color: #1e40af; }
-  &.red { background: #fee2e2; color: #991b1b; }
-  &.yellow { background: #fef3c7; color: #92400e; }
-}
-
-.union-detail-dialog {
-  width: 100%;
-  max-width: 42rem;
+/* Detail Modal */
+.detail-modal-card {
+  width: min(820px, 96vw);
   max-height: 90vh;
-  max-height: 90dvh;
-  display: flex;
-  flex-direction: column;
-  border-radius: var(--radius-xl);
   background-color: var(--card);
   color: var(--card-foreground);
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--border);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.25);
   overflow: hidden;
-  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25);
+  display: flex;
+  flex-direction: column;
 }
 
 .detail-header {
@@ -1033,52 +1031,44 @@ function openUnionUsers(union: UnionRegistryItem): void {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 0.75rem;
-  padding: 1.15rem 1.25rem;
-  background-color: var(--muted);
+  padding: 1rem 1.25rem;
+  border-block-end: 1px solid var(--border);
 
-  .header-right-side {
+  .detail-title-group {
     display: flex;
     align-items: center;
     gap: 0.75rem;
   }
 
-  .btn-close-header {
-    display: grid;
-    place-items: center;
-    background: none;
-    border: none;
-    padding: 0.35rem;
-    border-radius: 0.375rem;
-    color: var(--muted-foreground);
-    cursor: pointer;
-    transition: all 0.15s ease;
-
-    &:hover {
-      background-color: oklch(from var(--foreground) l c h / 10%);
-      color: var(--foreground);
-    }
-  }
-
   .detail-icon-wrap {
     display: grid;
     place-items: center;
-    width: 2.75rem;
-    height: 2.75rem;
-    border-radius: var(--radius-lg);
+    width: 2.5rem;
+    height: 2.5rem;
+    border-radius: var(--radius-md);
     background-color: oklch(from var(--primary) l c h / 12%);
     color: var(--primary);
+    flex-shrink: 0;
+  }
+
+  .detail-header-icon {
+    width: 1.35rem;
+    height: 1.35rem;
   }
 
   .detail-title {
-    margin: 0.2rem 0 0;
+    margin: 0 0 0.25rem;
     font-size: 1.05rem;
     font-weight: 800;
+    color: var(--foreground);
   }
-  .detail-sub {
-    margin: 0.1rem 0 0;
-    font-size: 0.75rem;
-    color: var(--muted-foreground);
+
+  .detail-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
   }
 }
 
@@ -1089,209 +1079,180 @@ function openUnionUsers(union: UnionRegistryItem): void {
   padding: 1.25rem;
   display: flex;
   flex-direction: column;
-  gap: 1rem;
+  gap: 1.25rem;
 }
 
-.detail-grid {
+.info-summary-grid {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
   gap: 0.75rem;
-  background-color: var(--muted);
-  padding: 0.875rem;
-  border-radius: var(--radius-md);
 
-  .detail-item {
+  @media (max-width: 600px) {
+    grid-template-columns: 1fr;
+  }
+
+  .info-tile {
     display: flex;
     flex-direction: column;
-    gap: 0.15rem;
+    gap: 0.25rem;
+    padding: 0.75rem 0.9rem;
+    border-radius: var(--radius-md);
+    background-color: var(--muted);
+    border: 1px solid var(--border);
 
-    &.full { grid-column: 1 / -1; }
+    &.full-width {
+      grid-column: 1 / -1;
+    }
 
-    .lbl {
-      font-size: 0.6875rem;
+    .tile-label {
+      font-size: 0.72rem;
       color: var(--muted-foreground);
     }
-    .val {
-      font-size: 0.8125rem;
+
+    .tile-value {
+      font-size: 0.85rem;
+      font-weight: 700;
       color: var(--foreground);
     }
   }
 }
 
-.union-users-list-section {
-  .section-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-bottom: 0.5rem;
+.users-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.875rem;
+}
 
-    .section-title {
-      margin: 0;
-      font-size: 0.8125rem;
-      font-weight: 700;
-      color: var(--primary);
-    }
+.users-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+
+  .users-section-title {
+    margin: 0;
+    font-size: 0.95rem;
+    font-weight: 800;
+    color: var(--foreground);
   }
+}
 
-  .btn-mini-add {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.25rem;
-    padding: 0.25rem 0.65rem;
-    border-radius: var(--radius-sm);
-    border: none;
-    background-color: var(--primary);
-    color: var(--primary-foreground);
-    font-size: 0.75rem;
-    font-weight: 600;
-    cursor: pointer;
+.users-loading,
+.users-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 1.5rem;
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--border);
+  background-color: var(--muted);
+  color: var(--muted-foreground);
+  font-size: 0.82rem;
+
+  .empty-lock-icon {
+    width: 1.1rem;
+    height: 1.1rem;
   }
 }
 
 .users-list {
   display: flex;
   flex-direction: column;
-  gap: 0.6rem;
+  gap: 0.65rem;
 }
 
-.user-row {
+.user-row-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding: 0.85rem 1rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background-color: var(--background);
+}
+
+.user-main-info {
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
-  padding: 0.75rem;
-  background-color: var(--background);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  gap: 0.35rem;
+  min-width: 0;
+}
 
-  .user-row-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-    flex-wrap: wrap;
+.user-name-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
 
-    .user-info {
-      display: flex;
-      align-items: center;
-      gap: 0.5rem;
-      font-size: 0.8125rem;
-      flex-wrap: wrap;
+  .user-full-name {
+    font-size: 0.88rem;
+    font-weight: 700;
+    color: var(--foreground);
+  }
 
-      .user-role-badge {
-        font-size: 0.7rem;
-        font-weight: 600;
-        color: var(--primary);
-        background-color: oklch(from var(--primary) l c h / 10%);
-        padding: 0.1rem 0.4rem;
-        border-radius: var(--radius-sm);
-      }
-    }
+  .user-role-badge {
+    padding: 0.12rem 0.5rem;
+    border-radius: 9999px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    background-color: oklch(from var(--primary) l c h / 12%);
+    color: var(--primary);
 
-    .user-row-actions {
-      display: flex;
-      align-items: center;
-      gap: 0.4rem;
-
-      .status-toggle-mini {
-        display: inline-flex;
-        align-items: center;
-        gap: 0.25rem;
-        padding: 0.2rem 0.5rem;
-        border-radius: 9999px;
-        border: 1px solid var(--border);
-        background: var(--card);
-        font-size: 0.6875rem;
-        font-weight: 600;
-        cursor: pointer;
-
-        &.is-active {
-          background-color: #dcfce7;
-          color: #166534;
-          border-color: #86efac;
-        }
-      }
-
-      .btn-edit-mini {
-        display: inline-flex;
-        align-items: center;
-        gap: 0.25rem;
-        padding: 0.2rem 0.55rem;
-        border-radius: var(--radius-sm);
-        border: 1px solid var(--border);
-        background: var(--card);
-        color: var(--muted-foreground);
-        font-size: 0.6875rem;
-        cursor: pointer;
-
-        &:hover {
-          color: var(--primary);
-          border-color: var(--primary);
-        }
-      }
-
-      .btn-delete-mini {
-        display: inline-flex;
-        align-items: center;
-        gap: 0.25rem;
-        padding: 0.2rem 0.55rem;
-        border-radius: var(--radius-sm);
-        border: 1px solid var(--border);
-        background: var(--card);
-        color: var(--destructive);
-        font-size: 0.6875rem;
-        cursor: pointer;
-
-        &:hover {
-          background-color: var(--destructive);
-          color: #ffffff;
-          border-color: var(--destructive);
-        }
-      }
+    &.badge-all-unions {
+      background-color: rgba(99, 102, 241, 0.15);
+      color: #6366f1;
+      border: 1px solid rgba(99, 102, 241, 0.25);
     }
   }
 
-  .user-perms-row {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    padding-top: 0.4rem;
-    border-top: 1px dashed var(--border);
+  .user-status-badge {
+    padding: 0.12rem 0.5rem;
+    border-radius: 9999px;
+    font-size: 0.72rem;
+    font-weight: 700;
 
-    .perms-label {
-      font-size: 0.6875rem;
+    &.active {
+      background-color: var(--success-bg);
+      color: var(--success-foreground);
+    }
+
+    &.inactive {
+      background-color: var(--muted);
       color: var(--muted-foreground);
-      flex-shrink: 0;
     }
   }
 }
 
-.empty-users {
-  padding: 1.25rem;
-  text-align: center;
-  font-size: 0.8rem;
+.user-meta-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  font-size: 0.76rem;
   color: var(--muted-foreground);
-  background-color: var(--muted);
-  border-radius: var(--radius-sm);
+
+  .meta-chip {
+    display: inline-flex;
+    align-items: center;
+  }
 }
 
-.btn-close-detail {
-  padding: 0.45rem 1.25rem;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: var(--card);
-  color: var(--foreground);
-  font-size: 0.8125rem;
-  font-weight: 600;
-  cursor: pointer;
-}
+.user-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
 
-.icon-xs { width: 0.95rem; height: 0.95rem; }
-.icon-xxs { width: 0.8rem; height: 0.8rem; }
-.icon-sm { width: 1rem; height: 1rem; }
-.icon-md { width: 1.5rem; height: 1.5rem; }
-.m-0 { margin: 0; }
-.font-sm { font-size: 0.6875rem; }
-.text-warning { color: #f59e0b; }
-.text-destructive { color: #ef4444; }
-.text-primary { color: #2563eb; }
+  .global-inspector-tag {
+    font-size: 0.72rem;
+    color: var(--muted-foreground);
+    background-color: var(--muted);
+    padding: 0.2rem 0.5rem;
+    border-radius: 0.375rem;
+    font-weight: 600;
+  }
+}
 </style>

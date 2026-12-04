@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue';
+import { ref, computed, watch, onMounted } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import { useUnitsStore } from 'src/stores/units';
 import { useSessionStore } from 'src/stores/session';
@@ -25,7 +25,7 @@ const sessionStore = useSessionStore();
 const isUnion = computed(() => sessionStore.session?.role === 'union');
 const isStaff = computed(() => {
   const role = sessionStore.session?.role;
-  return role === 'general' || role === 'union' || role === 'admin';
+  return role === 'general' || role === 'union' || role === 'admin' || role === 'bossRoom' || role === 'room';
 });
 
 const searchQuery = ref('');
@@ -40,12 +40,16 @@ watch(
   { immediate: true }
 );
 
-// واحدهای دارای وضعیت فک پلمپ
+onMounted(async () => {
+  await Promise.allSettled([unitsStore.fetchUnits(), unitsStore.fetchMissions()]);
+});
+
+// واحدهای پلمپ‌شده (واجد شرایط فک پلمپ) و واحدهای دارای وضعیت فک پلمپ
 const unsealedUnits = computed<Unit[]>(() => {
   const userOrg = sessionStore.session?.org || '';
 
   return unitsStore.units
-    .filter((u) => u.status === 'unsealed')
+    .filter((u) => u.status === 'sealed' || u.status === 'unsealed')
     .filter((u) => {
       // فیلتر دسترسی سازمانی برای اتحادیه‌ها
       if (!isUnion.value || !userOrg) return true;
@@ -152,10 +156,6 @@ function handleOpenDraft(u: Unit): void {
             <span>متصدی: <strong>{{ u.operator }}</strong> (کدملی: {{ fa(u.nationalId) }})</span>
           </div>
           <div class="info-row">
-            <Calendar class="icon-xs text-muted" />
-            <span>تاریخ تولد متصدی: {{ u.birthDate ? fa(u.birthDate) : '—' }}</span>
-          </div>
-          <div class="info-row">
             <Phone class="icon-xs text-muted" />
             <span>شماره همراه: {{ fa(u.mobile) }}</span>
           </div>
@@ -207,7 +207,6 @@ function handleOpenDraft(u: Unit): void {
               <tr>
                 <th class="th-unit">نام واحد صنفی و اتحادیه</th>
                 <th class="th-operator">متصدی و کدملی</th>
-                <th class="th-birth">تاریخ تولد</th>
                 <th class="th-phone">شماره همراه</th>
                 <th class="th-address">نشانی و منطقه</th>
                 <th class="th-violation">علت بازرسی</th>
@@ -238,10 +237,6 @@ function handleOpenDraft(u: Unit): void {
                     </div>
                   </td>
 
-                  <!-- تاریخ تولد متصدی (وسط‌چین) -->
-                  <td class="td-birth">
-                    <span class="birth-date-text">{{ u.birthDate ? fa(u.birthDate) : '—' }}</span>
-                  </td>
 
                   <!-- شماره تلفن همراه (وسط‌چین) -->
                   <td class="td-phone">
@@ -301,23 +296,10 @@ function handleOpenDraft(u: Unit): void {
                     </div>
                   </td>
                 </tr>
-
-                <!-- سطر فیلد توضیحات در زیر رکورد مربوطه -->
-                <tr
-                  :class="['table-notes-row', { 'is-selected': u.id === selectedUnitId }]"
-                  @click="handleSelectUnit(u)"
-                >
-                  <td colspan="7" class="td-notes-sub">
-                    <div class="notes-sub-inner">
-                      <span class="notes-sub-label">توضیحات:</span>
-                      <span class="notes-sub-content">{{ u.notes || 'توضیحی برای این پرونده ثبت نشده است.' }}</span>
-                    </div>
-                  </td>
-                </tr>
               </template>
 
               <tr v-if="filteredUnits.length === 0">
-                <td colspan="7" class="empty-table-state">
+                <td colspan="6" class="empty-table-state">
                   هیچ پرونده فک پلمپی مطابق جستجو یافت نشد.
                 </td>
               </tr>

@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Reflection;
 using Asp.Versioning;
 using Exceptionless;
 using MassTransit;
@@ -6,22 +7,30 @@ using Cloudland.APM.Microservices.Authentication.ActionFilters;
 using Cloudland.APM.Microservices.Authentication.Extensions;
 using Cloudland.APM.Models;
 using Cloudland.APM.Models.JWT;
+using DNTCaptcha.Core;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.ResponseCompression;
-using Microsoft.OpenApi.Models;
+using Microsoft.OpenApi;
 using Newtonsoft.Json;
 using Scalar.AspNetCore;
+using Cloudland.APM.Models.Configuration;
 using StackExchange.Redis;
 
+EnvLoader.Load();
 var builder = WebApplication.CreateBuilder(args);
-var configuredUrls = builder.Configuration.GetValue<string>("Urls") ?? "http://localhost:6702";
+var configuredUrls = Environment.GetEnvironmentVariable("Urls__Authentication")
+    ?? builder.Configuration.GetValue<string>("Urls:Authentication")
+    ?? builder.Configuration.GetValue<string>("Urls__Authentication");
+if (string.IsNullOrWhiteSpace(configuredUrls))
+{
+    throw new InvalidOperationException("Urls__Authentication is required in .env file.");
+}
 builder.WebHost.UseUrls(configuredUrls);
-var configuration = new ConfigurationBuilder()
-    .AddJsonFile("appsettings.json", false)
-    .Build();
+var configuration = builder.Configuration;
 
 var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>();
+Console.WriteLine($"[CORS] Authentication Configured Allowed Origins: {(allowedOrigins != null && allowedOrigins.Length > 0 ? string.Join(", ", allowedOrigins) : "NONE / AllowAnyOrigin")}");
 
 builder.Services.AddCors(options =>
 {
@@ -81,22 +90,36 @@ builder.Services.AddSwaggerGen(opt =>
         Type = SecuritySchemeType.Http,
         Scheme = "Bearer"
     });
-    opt.AddSecurityRequirement(new OpenApiSecurityRequirement
+    opt.AddSecurityRequirement(document => new OpenApiSecurityRequirement
     {
         {
-            new OpenApiSecurityScheme
-            {
-                Reference = new OpenApiReference
-                {
-                    Id = "Bearer",
-                    Type = ReferenceType.SecurityScheme
-                }
-            },
+            new OpenApiSecuritySchemeReference("Bearer", document),
             []
         }
     });
 });
 builder.Services.AddSignalRCore();
+builder.Services.AddMediatR(cfg => cfg.RegisterServicesFromAssembly(Assembly.GetExecutingAssembly()));
+builder.Services.AddDNTCaptcha(options =>
+{
+    var captchaKey = builder.Configuration.GetValue<string>("Captcha:EncryptionKey");
+    if (string.IsNullOrWhiteSpace(captchaKey))
+    {
+        throw new InvalidOperationException("Configuration 'Captcha:EncryptionKey' is required in .env for Authentication microservice.");
+    }
+
+    options.UseMemoryCacheStorageProvider()
+        .ShowThousandsSeparators(false)
+        .WithEncryptionKey(captchaKey)
+        .InputNames(
+            new DNTCaptchaComponent
+            {
+                CaptchaHiddenInputName = "DNT_CaptchaText",
+                CaptchaHiddenTokenName = "DNT_CaptchaToken",
+                CaptchaInputName = "DNT_CaptchaInputText"
+            })
+        .Identifier("asnaf-captcha");
+});
 
 // builder.Services.AddStackExchangeRedisCache(options =>
 // {
@@ -125,7 +148,11 @@ builder.Services.RegisterServices(configuration);
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 builder.Services.AddProblemDetails();
 builder.Services.AddHealthChecks();
-builder.Services.AddExceptionless("az2jGErB0yTRnOILQuatkqiz0TG0WQGWUKoyvTnH");
+var exceptionlessApiKey = configuration["Exceptionless:ApiKey"];
+if (!string.IsNullOrWhiteSpace(exceptionlessApiKey))
+{
+    builder.Services.AddExceptionless(exceptionlessApiKey);
+}
 builder.Services.AddOpenApi();
 builder.Services.AddOutputCache(options =>
 {
@@ -153,7 +180,7 @@ builder.Services.AddControllers(options =>
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-    options.KnownNetworks.Clear();
+    options.KnownIPNetworks.Clear();
     options.KnownProxies.Clear();
 });
 builder.Services.AddHttpClient<IpApiClient>();

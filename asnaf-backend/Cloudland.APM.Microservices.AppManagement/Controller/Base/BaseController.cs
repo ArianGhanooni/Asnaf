@@ -6,7 +6,7 @@ using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Caching.Distributed;
-using Nest;
+using Elastic.Clients.Elasticsearch;
 
 namespace Cloudland.APM.Microservices.AppManagement.Controller.Base;
 
@@ -19,7 +19,7 @@ public class BaseController<T, TV>(
     IMediator mediator,
     IMapper mapper,
     IDistributedCache distributedCache,
-    IElasticClient elasticClient,
+    ElasticsearchClient elasticClient,
     IPublishEndpoint publishEndpoint)
     : ControllerBase
     where T : BaseDTO<TV>
@@ -27,6 +27,6 @@ public class BaseController<T, TV>(
     protected readonly IMediator _mediator = mediator;
     protected readonly IMapper _mapper = mapper;
     protected readonly IDistributedCache _distributedCache = distributedCache;
-    protected readonly IElasticClient _elasticClient = elasticClient;
+    protected readonly ElasticsearchClient _elasticClient = elasticClient;
     protected readonly IPublishEndpoint _publishEndpoint = publishEndpoint;
 }

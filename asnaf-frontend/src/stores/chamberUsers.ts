@@ -1,5 +1,7 @@
 import { defineStore } from 'pinia';
 import { ref } from 'vue';
+import { api } from 'src/boot/axios';
+import type { UnifiedUserDTO, CreateUnifiedUserPayload, UpdateUnifiedUserPayload } from 'src/types/users';
 
 export type ChamberRoleTitle =
   | 'رئیس اتاق اصناف'
@@ -59,7 +61,7 @@ export interface RoleMatrixItem {
 
 export const systemSections: SystemSectionDef[] = [
   { key: 'dashboard', title: 'داشبورد و شاخص‌های نظارتی' },
-  { key: 'unionsManagement', title: 'مدیریت و دایرکتوری ۵۲ اتحادیه' },
+  { key: 'unionsManagement', title: 'مدیریت و دایرکتوری اتحادیه‌های صنفی' },
   { key: 'unionUsers', title: 'تعریف و مدیریت کاربران اتحادیه' },
   { key: 'chamberUsers', title: 'تعریف و مدیریت کاربران اتاق اصناف' },
   { key: 'sealOrders', title: 'صدور دستور پلمپ و اخطار اماکن' },
@@ -126,111 +128,105 @@ export const initialSystemRoles: RoleMatrixItem[] = [
   },
 ];
 
-const initialChamberUsers: ChamberUserAccount[] = [
-  {
-    id: 1,
-    fullName: 'سجاد فتاحی',
-    username: 's.fattahi',
-    nationalId: '1751122334',
-    mobile: '09163189369',
-    roleTitle: 'رئیس اتاق اصناف',
-    isActive: true,
-    password: '••••••••',
-    permissions: {
-      canIssueAmakenSealOrder: true,
-      canReferSecondWarning: true,
-      canDispatchJointMissions: true,
-      canViewAuditLogs: true,
-      canManageUnions: true,
-    },
-    createdAt: '۱۴۰۴/۰۱/۱۵',
-  },
-  {
-    id: 2,
-    fullName: 'کامران خدری',
-    username: 'k.khedri',
-    nationalId: '1752233445',
-    mobile: '09162223344',
-    roleTitle: 'مدیر بازرسی و نظارت',
-    isActive: true,
-    password: '••••••••',
-    permissions: {
-      canIssueAmakenSealOrder: true,
-      canReferSecondWarning: true,
-      canDispatchJointMissions: true,
-      canViewAuditLogs: true,
-      canManageUnions: false,
-    },
-    createdAt: '۱۴۰۴/۰۲/۱۰',
-  },
-  {
-    id: 3,
-    fullName: 'نرگس مرادی',
-    username: 'n.moradi',
-    nationalId: '1753344556',
-    mobile: '09163334455',
-    roleTitle: 'کارشناس اجرائیات و پلمپ',
-    isActive: true,
-    password: '••••••••',
-    permissions: {
-      canIssueAmakenSealOrder: true,
-      canReferSecondWarning: true,
-      canDispatchJointMissions: false,
-      canViewAuditLogs: false,
-      canManageUnions: false,
-    },
-    createdAt: '۱۴۰۴/۰۳/۱۸',
-  },
-  {
-    id: 4,
-    fullName: 'حامد انصاری',
-    username: 'h.ansari',
-    nationalId: '1754455667',
-    mobile: '09164445566',
-    roleTitle: 'کارشناس ممیزی و سامانه',
-    isActive: true,
-    password: '••••••••',
-    permissions: {
-      canIssueAmakenSealOrder: false,
-      canReferSecondWarning: false,
-      canDispatchJointMissions: false,
-      canViewAuditLogs: true,
-      canManageUnions: true,
-    },
-    createdAt: '۱۴۰۴/۰۴/۰۵',
-  },
-  {
-    id: 5,
-    fullName: 'شیما سواری',
-    username: 'sh.savari',
-    nationalId: '1755566778',
-    mobile: '09165556677',
-    roleTitle: 'کارشناس پذیرش و امور اصناف',
-    isActive: true,
-    password: '••••••••',
-    permissions: {
-      canIssueAmakenSealOrder: false,
-      canReferSecondWarning: true,
-      canDispatchJointMissions: false,
-      canViewAuditLogs: false,
-      canManageUnions: true,
-    },
-    createdAt: '۱۴۰۴/۰۵/۲۰',
-  },
-];
+const initialChamberUsers: ChamberUserAccount[] = [];
 
-const initialInspectors: InspectorAccount[] = [
-  { id: 101, fullName: 'آرین قانونی', username: 'ins.4012', code: '۴۰۱۲', mobile: '09165557788', region: 'منطقه ۲ و ۴', rank: 'رتبه ۱ (ارشد)', isActive: true },
-  { id: 102, fullName: 'رضا موسوی', username: 'ins.4018', code: '۴۰۱۸', mobile: '09166667788', region: 'منطقه ۳', rank: 'رتبه ۲', isActive: true },
-  { id: 103, fullName: 'فاطمه نیسی', username: 'ins.4025', code: '۴۰۲۵', mobile: '09167778899', region: 'منطقه ۱', rank: 'رتبه ۳', isActive: true },
-  { id: 104, fullName: 'علی سواری', username: 'ins.4030', code: '۴۰۳۰', mobile: '09168889900', region: 'منطقه ۶', rank: 'رتبه ۴', isActive: true },
-  { id: 105, fullName: 'مریم کریمی', username: 'ins.4042', code: '۴۰۴۲', mobile: '09169990011', region: 'منطقه ۵ و ۸', rank: 'رتبه ۵', isActive: true },
-];
+const initialInspectors: InspectorAccount[] = [];
 
 export const useChamberUsersStore = defineStore('chamberUsers', () => {
   const chamberUsers = ref<ChamberUserAccount[]>([...initialChamberUsers]);
   const inspectors = ref<InspectorAccount[]>([...initialInspectors]);
   const systemRoles = ref<RoleMatrixItem[]>([...initialSystemRoles]);
+  const unifiedUsers = ref<UnifiedUserDTO[]>([]);
+  const loadingUsers = ref<boolean>(false);
+  const fetchError = ref<string | null>(null);
+
+  async function fetchUnifiedUsers(): Promise<void> {
+    loadingUsers.value = true;
+    fetchError.value = null;
+    try {
+      const resp = await api.get<UnifiedUserDTO[]>('/Users');
+      unifiedUsers.value = resp.data || [];
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'خطا در واکشی اطلاعات کاربران';
+      fetchError.value = msg;
+      console.warn('Failed to fetch unified users:', msg);
+    } finally {
+      loadingUsers.value = false;
+    }
+  }
+
+  async function fetchSystemRoles(): Promise<void> {
+    try {
+      const resp = await api.get<Array<{ id: string; name: string; description?: string }>>('/Auth/Roles');
+      if (resp.data && resp.data.length > 0) {
+        const dynamicRoles: RoleMatrixItem[] = resp.data.map((r) => {
+          const existing = systemRoles.value.find((sr) => sr.id === r.name);
+          return {
+            id: r.name,
+            title: r.description || r.name,
+            isSystem: true,
+            permissions: existing?.permissions || {
+              dashboard: { level: 'limited', text: 'دسترسی عملیاتی' },
+              unionsManagement: { level: 'none', text: 'عدم دسترسی' },
+              unionUsers: { level: 'none', text: 'عدم دسترسی' },
+              chamberUsers: { level: 'none', text: 'عدم دسترسی' },
+              sealOrders: { level: 'none', text: 'عدم دسترسی' },
+              unsealDismissal: { level: 'none', text: 'عدم دسترسی' },
+              auditLogs: { level: 'none', text: 'عدم دسترسی' },
+            },
+          };
+        });
+        systemRoles.value = dynamicRoles;
+      }
+    } catch (err: unknown) {
+      console.warn('Could not fetch dynamic roles from /Auth/Roles, keeping cached defaults', err);
+    }
+  }
+
+  async function createUnifiedUser(payload: CreateUnifiedUserPayload): Promise<UnifiedUserDTO> {
+    const resp = await api.post<UnifiedUserDTO>('/Users', payload);
+    const newUser = resp.data;
+    unifiedUsers.value = [newUser, ...unifiedUsers.value.filter((u) => u.id !== newUser.id)];
+    return newUser;
+  }
+
+  async function toggleUnifiedUserStatus(id: string): Promise<{ id: string; isActive: boolean }> {
+    const user = unifiedUsers.value.find((u) => u.id === id);
+    const oldStatus = user?.isActive;
+    if (user) {
+      user.isActive = !user.isActive;
+    }
+    try {
+      const resp = await api.post<{ id: string; isActive: boolean }>(`/Users/ToggleStatus/${id}`);
+      if (user && resp.data?.isActive !== undefined) {
+        user.isActive = resp.data.isActive;
+      }
+      return resp.data;
+    } catch (err) {
+      if (user && oldStatus !== undefined) user.isActive = oldStatus;
+      throw err;
+    }
+  }
+
+  async function updateUnifiedUser(id: string, payload: UpdateUnifiedUserPayload): Promise<UnifiedUserDTO> {
+    const resp = await api.put<UnifiedUserDTO>(`/Users/${id}`, payload);
+    const updated = resp.data;
+    const idx = unifiedUsers.value.findIndex((u) => u.id === id);
+    if (idx !== -1) {
+      unifiedUsers.value[idx] = updated;
+    }
+    return updated;
+  }
+
+  async function deleteUnifiedUser(id: string): Promise<void> {
+    try {
+      await api.delete(`/Users/${id}`);
+      unifiedUsers.value = unifiedUsers.value.filter((u) => u.id !== id);
+    } catch (err) {
+      console.error('Failed to delete user:', err);
+      throw err;
+    }
+  }
 
   function addRole(payload: { title: string; permissions: Record<string, { level: PermissionLevel; text: string }> }): RoleMatrixItem {
     const newId = `role_${Date.now()}`;
@@ -311,6 +307,14 @@ export const useChamberUsersStore = defineStore('chamberUsers', () => {
     chamberUsers,
     inspectors,
     systemRoles,
+    fetchSystemRoles,
+    unifiedUsers,
+    loadingUsers,
+    fetchUnifiedUsers,
+    createUnifiedUser,
+    updateUnifiedUser,
+    toggleUnifiedUserStatus,
+    deleteUnifiedUser,
     addRole,
     updateRole,
     deleteRole,

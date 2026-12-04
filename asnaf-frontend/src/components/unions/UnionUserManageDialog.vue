@@ -1,163 +1,276 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue';
-import type { UnionUserAccount } from 'src/types/asnaf';
-import { useUnionsStore } from 'src/stores/unions';
+import { computed, ref, watch } from 'vue';
+import type { QForm } from 'quasar';
 import { useQuasar } from 'quasar';
-import { UserPlus, UserCog, X, Save, Eye, EyeOff, Trash2 } from 'lucide-vue-next';
+import { Save, Trash2, UserCog, UserPlus, X } from 'lucide-vue-next';
+import BaseButton from 'src/components/common/BaseButton.vue';
+import BaseInput from 'src/components/common/BaseInput.vue';
+import BaseSelect from 'src/components/common/BaseSelect.vue';
+import type { SelectOption } from 'src/components/common/BaseSelect.vue';
+import { useUnionsStore } from 'src/stores/unions';
+import type { UnionUserAccount, UpdateUserUnionPayload } from 'src/types/asnaf';
+import {
+  cleanPersianText,
+  minLengthRule,
+  mobileRule,
+  nationalCodeRule,
+  normalizeDigits,
+  normalizeIranianMobile,
+  normalizeUsername,
+  requiredRule,
+  usernameRule,
+  type ValidationRule,
+} from 'src/utils/sharedValidators';
 
-const props = defineProps<{
-  modelValue: boolean;
-  user: UnionUserAccount | null;
-  defaultUnionId?: number | undefined;
-}>();
+interface Props {
+  readonly modelValue: boolean;
+  readonly unionId: string | null;
+  readonly unionName?: string | undefined;
+  readonly editingUser: UnionUserAccount | null;
+}
+
+const props = defineProps<Props>();
 
 const emit = defineEmits<{
   (e: 'update:modelValue', value: boolean): void;
-  (e: 'saved'): void;
-  (e: 'deleted', id: number): void;
+  (e: 'saved', user: UnionUserAccount): void;
+  (e: 'deleted', userId: string): void;
 }>();
 
 const $q = useQuasar();
 const unionsStore = useUnionsStore();
 
-const showPassword = ref(false);
+const formRef = ref<QForm | null>(null);
+const isSaving = ref(false);
+const isDeleting = ref(false);
+const confirmDeleteMode = ref(false);
+const errorMessage = ref<string | null>(null);
 
-const form = ref<{
-  unionId: number;
-  fullName: string;
-  username: string;
-  nationalId: string;
-  mobile: string;
-  password: string;
-  roleTitle: UnionUserAccount['roleTitle'];
-  isActive: boolean;
-  permissions: UnionUserAccount['permissions'];
-}>({
-  unionId: props.defaultUnionId || 43,
-  fullName: '',
-  username: '',
-  nationalId: '',
-  mobile: '',
-  password: '',
-  roleTitle: 'کارشناس بازرسی',
-  isActive: true,
-  permissions: {
-    canEditOperator: true,
-    canDraftDismissal: true,
-    canDraftSealRequest: true,
-    canViewReports: true,
-  },
+const firstName = ref('');
+const lastName = ref('');
+const nationalCode = ref('');
+const phoneNumber = ref('');
+const username = ref('');
+const password = ref('');
+const roleKey = ref<string | null>(null);
+const isActive = ref(true);
+
+const isEditMode = computed(() => props.editingUser !== null);
+
+const systemRoleOptions: readonly SelectOption[] = [
+  { label: 'مدیر سامانه', value: 'admin' },
+  { label: 'مدیر اتاق اصناف', value: 'bossRoom' },
+  { label: 'کاربر اتاق اصناف', value: 'room' },
+  { label: 'بازرس اتاق اصناف', value: 'roomInspector' },
+  { label: 'کاربر اتحادیه', value: 'union' },
+  { label: 'بازرسان افتخاری', value: 'inspector' },
+];
+
+const roleKeyOptions = computed<SelectOption[]>(() => {
+  if (isEditMode.value) {
+    return [...systemRoleOptions];
+  }
+  return systemRoleOptions.filter((r) => r.value === 'union' || r.value === 'inspector');
 });
 
-const currentUnionLabel = computed(() => {
-  const u = unionsStore.getUnionById(form.value.unionId);
-  return u ? `${u.name} (${u.categoryLabel})` : 'اتحادیه صنفی';
-});
+const passwordRules = computed<ValidationRule[]>(() =>
+  isEditMode.value
+    ? [minLengthRule(6, 'کلمه عبور')]
+    : [requiredRule('کلمه عبور'), minLengthRule(6, 'کلمه عبور')]
+);
+
+function requiredRoleRule(val: string | null): boolean | string {
+  return val && val.trim().length > 0 ? true : 'انتخاب نوع کاربر (کاربر اتحادیه یا بازرس) الزامی است.';
+}
+
+function resolveDefaultRoleKey(): string | null {
+  return roleKeyOptions.value[0]?.value ?? null;
+}
+
+function normalizeSystemRoleKey(rawKey?: string | null, rawTitle?: string | null): string {
+  const k = (rawKey || '').trim().toLowerCase();
+  if (k === 'bossroom') return 'bossRoom';
+  if (k === 'roominspector' || k === 'inspectorroom') return 'roomInspector';
+  if (k === 'admin') return 'admin';
+  if (k === 'room') return 'room';
+  if (k === 'inspector') return 'inspector';
+  if (k === 'union') return 'union';
+
+  const t = (rawTitle || '').trim();
+  if (t.includes('اتاق') && t.includes('مدیر')) return 'bossRoom';
+  if (t.includes('اتاق') && t.includes('بازرس')) return 'roomInspector';
+  if (t.includes('اتاق')) return 'room';
+  if (t.includes('سامانه') && t.includes('مدیر')) return 'admin';
+  if (t.includes('افتخاری') || t.includes('بازرس')) return 'inspector';
+  if (t.includes('اتحادیه')) return 'union';
+
+  return 'union';
+}
+
+function populateForm(): void {
+  errorMessage.value = null;
+  confirmDeleteMode.value = false;
+
+  if (props.editingUser) {
+    firstName.value = props.editingUser.firstName;
+    lastName.value = props.editingUser.lastName;
+    nationalCode.value = props.editingUser.nationalCode;
+    phoneNumber.value = props.editingUser.phoneNumber;
+    username.value = props.editingUser.username;
+    password.value = '';
+    roleKey.value = normalizeSystemRoleKey(
+      props.editingUser.roleKey,
+      props.editingUser.roleTitle
+    );
+    isActive.value = props.editingUser.isActive;
+  } else {
+    firstName.value = '';
+    lastName.value = '';
+    nationalCode.value = '';
+    phoneNumber.value = '';
+    username.value = '';
+    password.value = '';
+    roleKey.value = resolveDefaultRoleKey();
+    isActive.value = true;
+  }
+  formRef.value?.resetValidation();
+}
 
 watch(
-  () => [props.user, props.defaultUnionId, props.modelValue],
-  () => {
-    showPassword.value = false;
-    if (props.user) {
-      form.value = {
-        unionId: props.user.unionId,
-        fullName: props.user.fullName,
-        username: props.user.username || '',
-        nationalId: props.user.nationalId,
-        mobile: props.user.mobile,
-        password: '',
-        roleTitle: props.user.roleTitle,
-        isActive: props.user.isActive,
-        permissions: { ...props.user.permissions },
-      };
-    } else {
-      form.value = {
-        unionId: props.defaultUnionId || (unionsStore.unions[0]?.id ?? 43),
-        fullName: '',
-        username: '',
-        nationalId: '',
-        mobile: '',
-        password: '',
-        roleTitle: 'کارشناس بازرسی',
-        isActive: true,
-        permissions: {
-          canEditOperator: true,
-          canDraftDismissal: true,
-          canDraftSealRequest: true,
-          canViewReports: true,
-        },
-      };
+  () => [props.modelValue, props.editingUser?.id, props.unionId],
+  ([open]) => {
+    if (!open) return;
+    if (unionsStore.roleTitleLookups.length === 0 && !unionsStore.loadingLookups) {
+      void unionsStore.fetchLookups();
     }
+    populateForm();
   },
   { immediate: true }
 );
 
-function handleSave(): void {
-  if (!form.value.fullName.trim() || !form.value.username.trim() || !form.value.nationalId.trim() || !form.value.mobile.trim()) {
-    $q.notify({ type: 'warning', message: 'لطفاً تمامی فیلدهای الزامی (نام، نام کاربری، کد ملی و موبایل) را پر نمایید.', position: 'top' });
-    return;
-  }
-
-  if (!props.user && !form.value.password.trim()) {
-    $q.notify({ type: 'warning', message: 'لطفاً کلمه عبور را برای حساب کاربری جدید وارد نمایید.', position: 'top' });
-    return;
-  }
-
-  const selectedUnion = unionsStore.getUnionById(form.value.unionId);
-  const unionName = selectedUnion ? selectedUnion.name : 'اتحادیه صنفی';
-
-  if (props.user) {
-    const patch: Partial<UnionUserAccount> = {
-      unionId: form.value.unionId,
-      unionName,
-      fullName: form.value.fullName.trim(),
-      username: form.value.username.trim(),
-      nationalId: form.value.nationalId.trim(),
-      mobile: form.value.mobile.trim(),
-      roleTitle: form.value.roleTitle,
-      isActive: form.value.isActive,
-      permissions: form.value.permissions,
-    };
-    if (form.value.password?.trim()) {
-      patch.password = form.value.password.trim();
+watch(
+  () => unionsStore.roleTitleLookups,
+  () => {
+    if (props.modelValue && !props.editingUser && !roleKey.value) {
+      roleKey.value = resolveDefaultRoleKey();
     }
-    unionsStore.updateUnionUser(props.user.id, patch);
-    $q.notify({ type: 'positive', message: 'اطلاعات و دسترسی‌های کاربر با موفقیت به‌روزرسانی شد.', position: 'top' });
-  } else {
-    unionsStore.addUnionUser({
-      unionId: form.value.unionId,
-      unionName,
-      fullName: form.value.fullName.trim(),
-      username: form.value.username.trim(),
-      nationalId: form.value.nationalId.trim(),
-      mobile: form.value.mobile.trim(),
-      roleTitle: form.value.roleTitle,
-      isActive: form.value.isActive,
-      password: form.value.password.trim(),
-      permissions: form.value.permissions,
-    });
-    $q.notify({ type: 'positive', message: 'حساب کاربری جدید برای اتحادیه ایجاد شد.', position: 'top' });
   }
+);
 
-  emit('saved');
+function closeDialog(): void {
+  if (isSaving.value || isDeleting.value) return;
   emit('update:modelValue', false);
 }
 
-function handleDelete(): void {
-  if (!props.user) return;
-  const userToDelete = props.user;
-  $q.dialog({
-    title: 'حذف کاربر اتحادیه',
-    message: `آیا از حذف حساب کاربری «${userToDelete.fullName}» از اتحادیه اطمینان دارید؟`,
-    ok: { label: 'حذف حساب', color: 'negative' },
-    cancel: { label: 'انصراف', flat: true },
-    persistent: true,
-  }).onOk(() => {
-    unionsStore.deleteUnionUser(userToDelete.id);
-    emit('deleted', userToDelete.id);
+async function handleSave(): Promise<void> {
+  if (isSaving.value || isDeleting.value) return;
+
+  const isValid = await formRef.value?.validate();
+  const targetUnionId = props.editingUser?.unionId ?? props.unionId;
+  if (!isValid || !targetUnionId || !roleKey.value) return;
+
+  const cleanFirst = cleanPersianText(normalizeDigits(firstName.value));
+  const cleanLast = cleanPersianText(normalizeDigits(lastName.value));
+  const cleanNational = normalizeDigits(nationalCode.value).trim().padStart(10, '0');
+  const cleanPhone = normalizeIranianMobile(phoneNumber.value);
+  const cleanUser = normalizeUsername(username.value);
+  const cleanRoleKey = roleKey.value.trim().toLowerCase();
+  const matchedOption = roleKeyOptions.value.find((o) => o.value === cleanRoleKey);
+  const cleanRoleTitle =
+    matchedOption?.label ?? (cleanRoleKey === 'inspector' ? 'بازرس' : 'کاربر اتحادیه');
+
+  isSaving.value = true;
+  errorMessage.value = null;
+
+  try {
+    let saved: UnionUserAccount;
+
+    if (props.editingUser) {
+      const existing = props.editingUser;
+      const payload: UpdateUserUnionPayload = {
+        id: existing.id,
+        unionId: targetUnionId,
+        firstName: cleanFirst,
+        lastName: cleanLast,
+        username: cleanUser,
+        nationalCode: cleanNational,
+        phoneNumber: cleanPhone,
+        roleKey: existing.roleKey || cleanRoleKey,
+        roleTitle: existing.roleTitle || cleanRoleTitle,
+        isActive: isActive.value,
+        ...(password.value.trim().length > 0 ? { password: password.value } : {}),
+      };
+      saved = await unionsStore.updateUnionUser(payload);
+      $q.notify({
+        type: 'positive',
+        message: `اطلاعات کاربر «${saved.fullName}» با موفقیت به‌روزرسانی شد.`,
+        position: 'top',
+      });
+    } else {
+      saved = await unionsStore.createUnionUser({
+        unionId: targetUnionId,
+        firstName: cleanFirst,
+        lastName: cleanLast,
+        username: cleanUser,
+        nationalCode: cleanNational,
+        phoneNumber: cleanPhone,
+        password: password.value,
+        roleKey: cleanRoleKey,
+        roleTitle: cleanRoleTitle,
+        isActive: isActive.value,
+      });
+      $q.notify({
+        type: 'positive',
+        message: `کاربر جدید «${saved.fullName}» در اتحادیه ثبت و در سامانه احراز هویت فعال شد.`,
+        position: 'top',
+      });
+    }
+
+    emit('saved', saved);
     emit('update:modelValue', false);
-    $q.notify({ type: 'positive', message: `حساب کاربری «${userToDelete.fullName}» با موفقیت حذف گردید.` });
-  });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'خطا در ذخیره‌سازی کاربر اتحادیه';
+    errorMessage.value = msg;
+    $q.notify({
+      type: 'negative',
+      message: msg,
+      position: 'top',
+      timeout: 5000,
+    });
+  } finally {
+    isSaving.value = false;
+  }
+}
+
+async function handleDeleteUser(): Promise<void> {
+  if (!props.editingUser || isDeleting.value || isSaving.value) return;
+
+  isDeleting.value = true;
+  errorMessage.value = null;
+
+  try {
+    const userId = props.editingUser.id;
+    const fullName = props.editingUser.fullName;
+    await unionsStore.deleteUnionUser(userId);
+    $q.notify({
+      type: 'positive',
+      message: `حساب کاربری «${fullName}» با موفقیت حذف شد.`,
+      position: 'top',
+    });
+    emit('deleted', userId);
+    emit('update:modelValue', false);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'خطا در حذف کاربر اتحادیه';
+    errorMessage.value = msg;
+    $q.notify({
+      type: 'negative',
+      message: msg,
+      position: 'top',
+      timeout: 5000,
+    });
+  } finally {
+    isDeleting.value = false;
+  }
 }
 </script>
 
@@ -165,211 +278,211 @@ function handleDelete(): void {
   <q-dialog
     :model-value="modelValue"
     persistent
-    transition-show="scale"
-    transition-hide="scale"
     @update:model-value="emit('update:modelValue', $event)"
   >
-    <q-card class="user-manage-card" dir="rtl" data-testid="union-user-manage-dialog">
-      <!-- Header -->
-      <q-card-section class="modal-header">
-        <div class="header-content">
+    <div class="user-union-modal" data-testid="union-user-manage-dialog">
+      <div class="modal-header">
+        <div class="header-identity">
           <div class="header-icon-wrap">
-            <component :is="user ? UserCog : UserPlus" class="header-icon" />
+            <component :is="isEditMode ? UserCog : UserPlus" class="header-icon" />
           </div>
           <div>
-            <h3 class="header-title">{{ user ? 'ویرایش کاربر و سطح دسترسی اتحادیه' : 'تعریف کاربر جدید برای اتحادیه' }}</h3>
+            <h3 class="header-title">
+              {{ isEditMode ? 'ویرایش مشخصات کاربر اتحادیه' : 'تعریف کاربر جدید اتحادیه' }}
+            </h3>
           </div>
         </div>
-        <button type="button" class="btn-close" @click="emit('update:modelValue', false)">
-          <X class="icon-sm" />
-        </button>
-      </q-card-section>
 
-      <q-separator />
+        <BaseButton
+          variant="ghost"
+          size="xs"
+          :icon="X"
+          :disable="isSaving || isDeleting"
+          test-id="btn-close-union-user-dialog"
+          @click="closeDialog"
+        />
+      </div>
 
-      <!-- Form Body -->
-      <q-card-section class="modal-body">
-        <form @submit.prevent="handleSave" class="form-grid">
-          <!-- اتحادیه متبوع (فقط‌خواندنی) -->
-          <div class="form-group full-width">
-            <label class="form-label" for="user-union-select">اتحادیه متبوع:</label>
-            <input
-              id="user-union-select"
-              type="text"
-              :value="currentUnionLabel"
-              disabled
-              readonly
-              class="form-input disabled-input"
-              data-testid="select-user-union"
-            />
-          </div>
-
-          <!-- نام و نام خانوادگی -->
-          <div class="form-group">
-            <label class="form-label" for="user-fullname">نام و نام خانوادگی:</label>
-            <input
-              id="user-fullname"
-              v-model="form.fullName"
-              type="text"
-              required
-              class="form-input"
-              data-testid="input-user-fullname"
-            />
-          </div>
-
-          <!-- عنوان سمت -->
-          <div class="form-group">
-            <label class="form-label" for="user-role-select">سمت در اتحادیه:</label>
-            <select
-              id="user-role-select"
-              v-model="form.roleTitle"
-              class="form-select"
-              data-testid="select-user-role-title"
-            >
-              <option value="رئیس اتحادیه">رئیس اتحادیه</option>
-              <option value="دبیر اجرایی">دبیر اجرایی</option>
-              <option value="کارشناس بازرسی">کارشناس بازرسی</option>
-              <option value="کاربر پذیرش">کاربر پذیرش</option>
-            </select>
-          </div>
-
-          <!-- کد ملی -->
-          <div class="form-group">
-            <label class="form-label" for="user-nationalid">کد ملی:</label>
-            <input
-              id="user-nationalid"
-              v-model="form.nationalId"
-              type="text"
-              maxlength="10"
-              required
-              class="form-input ltr-input"
-              data-testid="input-user-nationalid"
-            />
-          </div>
-
-          <!-- شماره همراه -->
-          <div class="form-group">
-            <label class="form-label" for="user-mobile">شماره همراه:</label>
-            <input
-              id="user-mobile"
-              v-model="form.mobile"
-              type="tel"
-              maxlength="11"
-              required
-              class="form-input ltr-input"
-              data-testid="input-user-mobile"
-            />
-          </div>
-
-          <!-- نام کاربری -->
-          <div class="form-group">
-            <label class="form-label" for="user-username">نام کاربری (جهت ورود):</label>
-            <input
-              id="user-username"
-              v-model="form.username"
-              type="text"
-              required
-              class="form-input ltr-input"
-              data-testid="input-user-username"
-            />
-          </div>
-
-          <!-- کلمه عبور -->
-          <div class="form-group full-width">
-            <label class="form-label" for="user-password">
-              {{ user ? 'تغییر کلمه عبور (اختیاری):' : 'کلمه عبور جهت ورود:' }}
-            </label>
-            <div class="password-input-wrap">
-              <input
-                id="user-password"
-                v-model="form.password"
-                :type="showPassword ? 'text' : 'password'"
-                :required="!user"
-                class="form-input ltr-input password-input-field"
-                data-testid="input-user-password"
+      <q-form ref="formRef" greedy class="modal-form" @submit.prevent="handleSave">
+        <div class="modal-body">
+          <div class="form-grid">
+            <div class="form-field">
+              <BaseInput
+                v-model="firstName"
+                label="نام"
+                required
+                normalize-mode="persian"
+                :maxlength="100"
+                :rules="[requiredRule('نام')]"
+                test-id="input-union-user-first-name"
               />
-              <button
-                type="button"
-                class="btn-toggle-eye"
-                @click="showPassword = !showPassword"
-                tabindex="-1"
-                :title="showPassword ? 'مخفی‌سازی رمز' : 'نمایش رمز'"
-              >
-                <component :is="showPassword ? EyeOff : Eye" class="icon-xs" />
-              </button>
+            </div>
+
+            <div class="form-field">
+              <BaseInput
+                v-model="lastName"
+                label="نام خانوادگی"
+                required
+                normalize-mode="persian"
+                :maxlength="100"
+                :rules="[requiredRule('نام خانوادگی')]"
+                test-id="input-union-user-last-name"
+              />
+            </div>
+
+            <div class="form-field">
+              <BaseSelect
+                v-model="roleKey"
+                label="نقش کاربری در سامانه"
+                :options="roleKeyOptions"
+                :disable="isEditMode"
+                required
+                :rules="[requiredRoleRule]"
+                test-id="select-union-user-role"
+              />
+            </div>
+
+            <div class="form-field">
+              <BaseInput
+                v-model="nationalCode"
+                label="کد ملی"
+                dir="ltr"
+                required
+                normalize-mode="digits"
+                :maxlength="10"
+                :rules="[requiredRule('کد ملی'), nationalCodeRule()]"
+                test-id="input-union-user-national-code"
+              />
+            </div>
+
+            <div class="form-field">
+              <BaseInput
+                v-model="phoneNumber"
+                label="شماره همراه"
+                type="tel"
+                dir="ltr"
+                required
+                normalize-mode="mobile"
+                :maxlength="11"
+                :rules="[requiredRule('شماره همراه'), mobileRule()]"
+                test-id="input-union-user-phone"
+              />
+            </div>
+
+            <div class="form-field">
+              <BaseInput
+                v-model="username"
+                label="نام کاربری (ورود به سامانه)"
+                dir="ltr"
+                required
+                normalize-mode="username"
+                :maxlength="50"
+                autocomplete="username"
+                :rules="[requiredRule('نام کاربری'), usernameRule()]"
+                test-id="input-union-user-username"
+              />
+            </div>
+
+            <div class="form-field full-width">
+              <BaseInput
+                v-model="password"
+                :label="isEditMode ? 'کلمه عبور جدید (در صورت عدم تغییر خالی بگذارید)' : 'کلمه عبور ورود به سامانه'"
+                type="password"
+                dir="ltr"
+                :required="!isEditMode"
+                autocomplete="new-password"
+                :rules="passwordRules"
+                test-id="input-union-user-password"
+                @submit="handleSave"
+              />
+            </div>
+
+            <div class="form-field full-width status-toggle-row">
+              <q-toggle
+                v-model="isActive"
+                color="primary"
+                :label="isActive ? 'حساب کاربری فعال است (مجاز به ورود)' : 'حساب کاربری غیرفعال است'"
+                data-testid="toggle-union-user-active"
+              />
             </div>
           </div>
 
-          <!-- ماتریس دسترسی‌ها -->
-          <div class="permissions-section full-width">
-            <h4 class="perm-title">ماتریس سطوح دسترسی کاربر در سامانه اصناف:</h4>
-            <div class="perm-grid">
-              <label class="perm-checkbox-label">
-                <input v-model="form.permissions.canEditOperator" type="checkbox" />
-                <span>امکان ویرایش ۵ قلم داده متصدی در مرحله اخطار ثانویه</span>
-              </label>
+          <div v-if="errorMessage" class="backend-error-box" data-testid="union-user-error-box">
+            {{ errorMessage }}
+          </div>
 
-              <label class="perm-checkbox-label">
-                <input v-model="form.permissions.canDraftDismissal" type="checkbox" />
-                <span>امکان صدور پیش‌نویس نامه رفع تخلف / منع پیگیری</span>
-              </label>
-
-              <label class="perm-checkbox-label">
-                <input v-model="form.permissions.canDraftSealRequest" type="checkbox" />
-                <span>امکان ارسال نامه درخواست پلمپ به اتاق اصناف</span>
-              </label>
-
-              <label class="perm-checkbox-label">
-                <input v-model="form.permissions.canViewReports" type="checkbox" />
-                <span>دسترسی به گزارشات و تحلیل‌های آماری صنف مربوطه</span>
-              </label>
+          <div v-if="confirmDeleteMode && isEditMode" class="confirm-delete-strip" data-testid="confirm-delete-user-strip">
+            <span>آیا از حذف دائمی این حساب کاربری اطمینان دارید؟</span>
+            <div class="strip-actions">
+              <BaseButton
+                variant="secondary"
+                size="xs"
+                label="انصراف"
+                :disable="isDeleting"
+                test-id="btn-abort-delete-union-user"
+                @click="confirmDeleteMode = false"
+              />
+              <BaseButton
+                variant="danger"
+                size="xs"
+                :icon="Trash2"
+                label="تایید حذف کاربر"
+                :loading="isDeleting"
+                test-id="btn-confirm-delete-union-user"
+                @click="handleDeleteUser"
+              />
             </div>
           </div>
-        </form>
-      </q-card-section>
-
-      <q-separator />
-
-      <!-- Footer Actions -->
-      <q-card-actions class="modal-footer">
-        <button
-          v-if="user"
-          type="button"
-          class="btn-delete-user"
-          @click="handleDelete"
-          data-testid="btn-delete-union-user"
-        >
-          <Trash2 class="icon-xs" />
-          <span>حذف کاربر</span>
-        </button>
-        <div class="footer-end-actions">
-          <button type="button" class="btn-cancel" @click="emit('update:modelValue', false)">
-            انصراف
-          </button>
-          <button type="button" class="btn-save" @click="handleSave" data-testid="btn-save-union-user">
-            <Save class="icon-sm" />
-            <span>{{ user ? 'ذخیره تغییرات کاربر' : 'ایجاد حساب کاربری' }}</span>
-          </button>
         </div>
-      </q-card-actions>
-    </q-card>
+
+        <div class="modal-footer">
+          <BaseButton
+            v-if="isEditMode && !confirmDeleteMode"
+            variant="soft-danger"
+            size="sm"
+            :icon="Trash2"
+            label="حذف کاربر"
+            :disable="isSaving || isDeleting"
+            test-id="btn-request-delete-union-user"
+            @click="confirmDeleteMode = true"
+          />
+
+          <div class="footer-end-actions">
+            <BaseButton
+              variant="secondary"
+              label="انصراف"
+              :disable="isSaving || isDeleting"
+              test-id="btn-cancel-union-user"
+              @click="closeDialog"
+            />
+            <BaseButton
+              type="submit"
+              variant="primary"
+              :icon="Save"
+              :label="isEditMode ? 'ذخیره تغییرات' : 'ایجاد کاربر اتحادیه'"
+              :loading="isSaving"
+              :disable="isDeleting"
+              test-id="btn-save-union-user"
+            />
+          </div>
+        </div>
+      </q-form>
+    </div>
   </q-dialog>
 </template>
 
 <style scoped lang="scss">
-.user-manage-card {
-  width: 100%;
-  max-width: 38rem;
-  max-height: 90vh;
-  max-height: 90dvh;
-  display: flex;
-  flex-direction: column;
-  border-radius: var(--radius-xl, 1rem);
+.user-union-modal {
+  width: min(640px, 95vw);
+  max-height: 92vh;
   background-color: var(--card);
   color: var(--card-foreground);
-  box-shadow: 0 20px 45px rgba(0, 0, 0, 0.25);
+  border-radius: var(--radius-xl);
   border: 1px solid var(--border);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.25);
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
 
 .modal-header {
@@ -377,57 +490,51 @@ function handleDelete(): void {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 1rem 1.25rem;
-  background-color: var(--muted);
-}
-
-.header-content {
-  display: flex;
-  align-items: center;
   gap: 0.75rem;
-}
+  padding: 1rem 1.25rem;
+  border-block-end: 1px solid var(--border);
 
-.header-icon-wrap {
-  display: grid;
-  place-items: center;
-  width: 2.5rem;
-  height: 2.5rem;
-  border-radius: 0.5rem;
-  background-color: oklch(from var(--primary) l c h / 12%);
-  color: var(--primary);
-}
+  .header-identity {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+  }
 
-.header-icon {
-  width: 1.35rem;
-  height: 1.35rem;
-}
+  .header-icon-wrap {
+    display: grid;
+    place-items: center;
+    width: 2.5rem;
+    height: 2.5rem;
+    border-radius: var(--radius-md);
+    background-color: oklch(from var(--primary) l c h / 12%);
+    color: var(--primary);
+    flex-shrink: 0;
+  }
 
-.header-title {
-  margin: 0;
-  font-size: 1.05rem;
-  font-weight: 700;
-  color: var(--foreground);
-}
+  .header-icon {
+    width: 1.35rem;
+    height: 1.35rem;
+  }
 
-.header-sub {
-  margin: 0.15rem 0 0;
-  font-size: 0.75rem;
-  color: var(--muted-foreground);
-}
-
-.btn-close {
-  display: grid;
-  place-items: center;
-  background: none;
-  border: none;
-  padding: 0.35rem;
-  border-radius: 0.375rem;
-  color: var(--muted-foreground);
-  cursor: pointer;
-
-  &:hover {
+  .header-title {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 700;
     color: var(--foreground);
   }
+
+  .header-sub {
+    margin: 0.15rem 0 0;
+    font-size: 0.75rem;
+    color: var(--muted-foreground);
+  }
+}
+
+.modal-form {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 .modal-body {
@@ -435,6 +542,9 @@ function handleDelete(): void {
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.875rem;
 }
 
 .form-grid {
@@ -447,116 +557,52 @@ function handleDelete(): void {
   }
 }
 
-.full-width {
-  grid-column: 1 / -1 !important;
-  width: 100% !important;
-}
-
-.form-group {
-  display: flex;
-  flex-direction: column;
-  gap: 0.35rem;
+.form-field {
+  min-width: 0;
 
   &.full-width {
     grid-column: 1 / -1;
   }
 }
 
-.form-label {
-  font-size: 0.8125rem;
-  font-weight: 600;
-  color: var(--foreground);
-}
-
-.form-input,
-.form-select {
-  width: 100%;
-  padding: 0.55rem 0.75rem;
-  border-radius: var(--radius-md, 0.375rem);
-  border: 1px solid var(--border);
-  background-color: var(--background);
-  color: var(--foreground);
-  font-family: inherit;
-  font-size: 0.875rem;
-
-  &:focus {
-    outline: none;
-    border-color: var(--primary);
-    box-shadow: 0 0 0 2px oklch(from var(--primary) l c h / 20%);
-  }
-
-  &.ltr-input {
-    direction: ltr;
-    text-align: left;
-    font-family: 'Vazirmatn', inherit, sans-serif;
-  }
-
-  &.disabled-input,
-  &:disabled {
-    background-color: var(--muted) !important;
-    color: var(--muted-foreground) !important;
-    cursor: not-allowed;
-    border-color: var(--border);
-    opacity: 0.9;
-  }
-}
-
-.permissions-section {
-  grid-column: 1 / -1 !important;
-  width: 100% !important;
-  box-sizing: border-box;
-  margin-top: 0.5rem;
-  padding: 0.875rem;
+.status-toggle-row {
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--radius-md);
   background-color: var(--muted);
-  border-radius: var(--radius-md, 0.375rem);
   border: 1px solid var(--border);
-
-  .perm-title {
-    margin: 0 0 0.625rem;
-    font-size: 0.8125rem;
-    font-weight: 700;
-    color: var(--primary);
-  }
-
-  .perm-grid {
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-  }
-
-  .perm-checkbox-label {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    font-size: 0.8125rem;
-    color: var(--foreground);
-    cursor: pointer;
-  }
+  font-size: 0.82rem;
+  font-weight: 600;
 }
 
-.password-input-wrap {
-  position: relative;
+.backend-error-box {
+  padding: 0.65rem 0.85rem;
+  border-radius: var(--radius-md);
+  background-color: oklch(from var(--destructive) l c h / 12%);
+  border: 1px solid var(--destructive);
+  color: var(--destructive);
+  font-size: 0.8rem;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.confirm-delete-strip {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding: 0.75rem 0.9rem;
+  border-radius: var(--radius-md);
+  background-color: oklch(from var(--destructive) l c h / 10%);
+  border: 1px solid oklch(from var(--destructive) l c h / 35%);
+  color: var(--destructive);
+  font-size: 0.8125rem;
+  font-weight: 700;
 
-  .password-input-field {
-    padding-inline-end: 2.5rem;
-  }
-
-  .btn-toggle-eye {
-    position: absolute;
-    inset-inline-end: 0.5rem;
-    background: none;
-    border: none;
-    color: var(--muted-foreground);
-    cursor: pointer;
-    display: grid;
-    place-items: center;
-    padding: 0.25rem;
-
-    &:hover {
-      color: var(--foreground);
-    }
+  .strip-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
   }
 }
 
@@ -568,6 +614,7 @@ function handleDelete(): void {
   gap: 0.5rem;
   padding: 0.875rem 1.25rem;
   background-color: var(--muted);
+  border-block-start: 1px solid var(--border);
 
   .footer-end-actions {
     display: flex;
@@ -575,63 +622,5 @@ function handleDelete(): void {
     gap: 0.5rem;
     margin-inline-start: auto;
   }
-}
-
-.btn-delete-user {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  padding: 0.5rem 0.85rem;
-  border-radius: var(--radius-md, 0.375rem);
-  border: 1px solid var(--destructive);
-  background: transparent;
-  color: var(--destructive);
-  font-size: 0.8125rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.15s ease;
-
-  &:hover {
-    background-color: var(--destructive);
-    color: #ffffff;
-  }
-}
-
-.btn-cancel {
-  padding: 0.5rem 1rem;
-  border-radius: var(--radius-md, 0.375rem);
-  border: 1px solid var(--border);
-  background: var(--card);
-  color: var(--foreground);
-  font-size: 0.8125rem;
-  font-weight: 500;
-  cursor: pointer;
-
-  &:hover {
-    background-color: var(--muted);
-  }
-}
-
-.btn-save {
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
-  padding: 0.5rem 1.25rem;
-  border-radius: var(--radius-md, 0.375rem);
-  border: none;
-  background-color: var(--primary);
-  color: var(--primary-foreground);
-  font-size: 0.8125rem;
-  font-weight: 600;
-  cursor: pointer;
-
-  &:hover {
-    opacity: 0.9;
-  }
-}
-
-.icon-sm {
-  width: 1rem;
-  height: 1rem;
 }
 </style>

@@ -7,7 +7,7 @@ using Cloudland.APM.Microservices.AppManagement.CQRS.Handlers.Base;
 using Cloudland.APM.Microservices.AppManagement.Extensions;
 using MediatR;
 using Microsoft.Extensions.Caching.Distributed;
-using Nest;
+using Elastic.Clients.Elasticsearch;
 using Raven.Client.Documents.Session;
 
 namespace Cloudland.APM.Microservices.AppManagement.CQRS.Handlers.Constant.Command;
@@ -17,7 +17,7 @@ public sealed class DeleteAllChildsConstantCommandByParentIdHandler(
     EntityFrameworkCore.Repository.Interfaces.IRepository<Cloudland.APM.Models.Constant> repository,
     IMapper map,
     IPublishEndpoint publishEndpoint,
-    IElasticClient elasticClient,
+    ElasticsearchClient elasticClient,
     IDistributedCache distributedCache,
     IHttpContextAccessor httpContextAccessor,
     IAsyncDocumentSession dbSession)
@@ -44,9 +44,10 @@ public sealed class DeleteAllChildsConstantCommandByParentIdHandler(
         // Sync to Elasticsearch - Delete from index
         try
         {
-            await _elasticClient.DeleteAsync<ConstantDTO>(request.Id, i => i
-                .Index(ElasticsearchIndexNames.Constant)
-            , cancellationToken);
+            await _elasticClient.DeleteAsync(
+                ElasticsearchIndexNames.Constant,
+                request.Id.ToString(),
+                cancellationToken);
         }
         catch
         {

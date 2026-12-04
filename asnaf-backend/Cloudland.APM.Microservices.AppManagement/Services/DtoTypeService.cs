@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Cloudland.APM.DTO.NodeObjects;
 
@@ -67,7 +68,8 @@ public class DtoTypeService : IDtoTypeService
 
         // Materialize the LINQ query into a list to prevent multiple enumerations.
         var dtoTypes = assembly.GetTypes()
-            .Where(t => t is { IsClass: true, IsAbstract: false, Namespace: dtoNamespace })
+            .Where(t => t is { IsClass: true, IsAbstract: false, IsPublic: true, IsNested: false, Namespace: dtoNamespace }
+                        && !t.IsDefined(typeof(CompilerGeneratedAttribute), inherit: false))
             .ToList();
 
         try

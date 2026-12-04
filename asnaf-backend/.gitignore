@@ -55,3 +55,19 @@ nunit-*.xml
 
 # DataProtectionKeys
 DataProtectionKeys/
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# JetBrains / Rider / Visual Studio
+.idea/
+*.DotSettings.user
+
+# EF Core Audit files
+[0-9]*_[0-9]*.json
+
+
+
+publish/

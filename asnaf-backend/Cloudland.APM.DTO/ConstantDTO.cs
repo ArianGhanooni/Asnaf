@@ -5,12 +5,12 @@ namespace Cloudland.APM.DTO;
 
 public class ConstantDTO : BaseDTO<Guid>
 {
-    public required Guid? ParentId { get; set; }
-    public required ConstantDTO? ParentConstant { get; set; }
-    public required string? ValidStartDate { get; set; }
-    public required string? ValidEndDate { get; set; }
+    public Guid? ParentId { get; set; }
+    public ConstantDTO? ParentConstant { get; set; }
+    public string? ValidStartDate { get; set; }
+    public string? ValidEndDate { get; set; }
     public ConstantValueType? ValueType { get; set; }
-    public required Guid? ConstantType { get; set; }
+    public Guid? ConstantType { get; set; }
 
     [MaxLength(int.MaxValue)] public string? ConstantValue { get; set; }
     public List<ConstantDTO>? Constants { get; set; } = [];

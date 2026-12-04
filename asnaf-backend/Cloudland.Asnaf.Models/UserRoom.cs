@@ -1,0 +1,18 @@
+using System.ComponentModel.DataAnnotations.Schema;
+using Cloudland.APM.Models;
+
+namespace Cloudland.Asnaf.Models;
+
+[Table("tblUserRoom")]
+public class UserRoom : BaseModel<Guid>
+{
+    public int Score { get; set; }
+
+    public Guid BaseProfileId { get; set; }
+    public virtual BaseProfile? BaseProfile { get; set; }
+
+    public double? LastLatitude { get; set; }
+    public double? LastLongitude { get; set; }
+    public DateTime? LastLocationAt { get; set; }
+}
+

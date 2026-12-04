@@ -5,7 +5,7 @@ import { useUnitsStore } from 'src/stores/units';
 import { useSessionStore } from 'src/stores/session';
 import { useQuasar } from 'quasar';
 import { fa } from 'src/utils/fa';
-import emblem from 'src/assets/emblem.png';
+import logoLight from 'src/assets/logo-light.png';
 import { Printer, CheckCircle2, X, ShieldAlert, QrCode } from 'lucide-vue-next';
 
 const props = defineProps<{
@@ -140,7 +140,7 @@ function handleConfirm(): void {
               </div>
 
               <div class="header-center">
-                <img :src="emblem" alt="نشان رسمی اتاق اصناف اهواز" class="letter-emblem" />
+                <img :src="logoLight" alt="نشان رسمی اتاق اصناف اهواز" class="letter-emblem" />
               </div>
 
               <div class="header-left">

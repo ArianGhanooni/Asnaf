@@ -3,11 +3,56 @@
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
+import dotenvExpand from 'dotenv-expand';
 import { defineConfig } from '#q-app';
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 
-export default defineConfig((/* ctx */) => {
+// 1. Load .env if present
+const envConfig = dotenv.config({ path: path.join(currentDir, '.env') });
+dotenvExpand.expand(envConfig);
+
+// 2. Load .env.example as fallback if .env was missing or incomplete
+dotenv.config({ path: path.join(currentDir, '.env.example') });
+
+export default defineConfig((ctx) => {
+  const buildNow = new Date();
+  const buildVersion = `${buildNow.getFullYear()}.${String(buildNow.getMonth() + 1).padStart(2, '0')}.${String(buildNow.getDate()).padStart(2, '0')}-${String(buildNow.getHours()).padStart(2, '0')}${String(buildNow.getMinutes()).padStart(2, '0')}${String(buildNow.getSeconds()).padStart(2, '0')}`;
+  const defaultFallbacks: Record<string, string> = {
+    VITE_API_BASE_URL: 'https://asnaf-gateway.ailand.ai',
+    VITE_ASNAF_APPLICATION_ID: '2c0c62d7-a320-414d-bdbe-9fde595ba4e7',
+    VITE_SESSION_TIMEOUT_MINUTES: '30',
+    VITE_NESHAN_MAP_KEY: 'web.6abea31fc107491399e94a1fbef6e417',
+    VITE_EXCEPTIONLESS_API_KEY: 'oPeBhIG9Ce3j78AAhZziBUrWkDNBxrXMq6uFhSsf',
+    VITE_EXCEPTIONLESS_SERVER_URL: 'https://log.ailand.ai',
+  };
+
+  const requiredEnvVars = [
+    'VITE_API_BASE_URL',
+    'VITE_ASNAF_APPLICATION_ID',
+    'VITE_SESSION_TIMEOUT_MINUTES',
+    'VITE_NESHAN_MAP_KEY',
+    'VITE_EXCEPTIONLESS_API_KEY',
+    'VITE_EXCEPTIONLESS_SERVER_URL',
+  ];
+
+  for (const key of requiredEnvVars) {
+    let val = process.env[key] || process.env[key.replace('VITE_', 'QCLI_')];
+    if (!val || !val.trim()) {
+      if (defaultFallbacks[key]) {
+        process.env[key] = defaultFallbacks[key];
+        val = defaultFallbacks[key];
+      } else {
+        process.env[key] = '';
+      }
+    }
+    const qcliKey = key.replace('VITE_', 'QCLI_');
+    if (!process.env[qcliKey] && val) {
+      process.env[qcliKey] = val;
+    }
+  }
+
   return {
     // https://v2.quasar.dev/quasar-cli-vite/prefetch-feature
     // preFetch: true,
@@ -16,6 +61,10 @@ export default defineConfig((/* ctx */) => {
     // --> boot files are part of "main.js"
     // https://v2.quasar.dev/quasar-cli-vite/boot-files
     boot: [
+      'versionCheck',
+      'exceptionless',
+      'axios',
+      'activityTracker',
     ],
 
     // https://v2.quasar.dev/quasar-cli-vite/quasar-config-file#css
@@ -38,6 +87,16 @@ export default defineConfig((/* ctx */) => {
 
     // https://v2.quasar.dev/quasar-cli-vite/quasar-config-file#build
     build: {
+      env: {
+        clientPrefix: ['VITE_', 'QCLI_'],
+        VITE_API_BASE_URL: process.env.VITE_API_BASE_URL || process.env.QCLI_API_BASE_URL,
+        VITE_ASNAF_APPLICATION_ID: process.env.VITE_ASNAF_APPLICATION_ID || process.env.QCLI_ASNAF_APPLICATION_ID,
+        VITE_SESSION_TIMEOUT_MINUTES: process.env.VITE_SESSION_TIMEOUT_MINUTES || process.env.QCLI_SESSION_TIMEOUT_MINUTES,
+        VITE_NESHAN_MAP_KEY: process.env.VITE_NESHAN_MAP_KEY || process.env.QCLI_NESHAN_MAP_KEY,
+        VITE_EXCEPTIONLESS_API_KEY: process.env.VITE_EXCEPTIONLESS_API_KEY || process.env.QCLI_EXCEPTIONLESS_API_KEY,
+        VITE_EXCEPTIONLESS_SERVER_URL: process.env.VITE_EXCEPTIONLESS_SERVER_URL || process.env.QCLI_EXCEPTIONLESS_SERVER_URL,
+        VITE_APP_VERSION: buildVersion,
+      },
       target: {
         // browser: 'baseline-widely-available',
         // node: 'node22'
@@ -52,7 +111,7 @@ export default defineConfig((/* ctx */) => {
       // https://v2.quasar.dev/quasar-cli-vite/page-routing-with-vue-router#filename-based-routing
       // filenameBasedRouting: true,
 
-      vueRouterMode: 'history', // available values: 'hash', 'history'
+      vueRouterMode: ctx.mode.capacitor ? 'hash' : 'history', // available values: 'hash', 'history'
       // vueRouterBase,
 
       extendViteConf (viteConf: any) {
@@ -61,6 +120,22 @@ export default defineConfig((/* ctx */) => {
           ...viteConf.resolve.alias,
           'src': path.resolve(currentDir, 'src'),
         };
+        viteConf.envPrefix = ['VITE_', 'QCLI_'];
+        viteConf.define = {
+          ...viteConf.define,
+          'import.meta.env.VITE_APP_VERSION': JSON.stringify(buildVersion),
+        };
+        viteConf.plugins = viteConf.plugins || [];
+        viteConf.plugins.push({
+          name: 'emit-version-json',
+          generateBundle() {
+            this.emitFile({
+              type: 'asset',
+              fileName: 'version.json',
+              source: JSON.stringify({ version: buildVersion }),
+            });
+          },
+        });
       },
       // define: {},
       // defineEnv: {}

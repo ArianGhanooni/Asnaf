@@ -7,7 +7,7 @@ using Microsoft.AspNetCore.Mvc;
 using Minio;
 using Minio.DataModel;
 using Minio.DataModel.Args;
-using Nest;
+using Elastic.Clients.Elasticsearch;
 using cloudland.APM.Microservices.Storage.CustomModels;
 using Minio.Exceptions;
 
@@ -18,9 +18,9 @@ namespace cloudland.APM.Microservices.Storage.Controller;
 [ApiController]
 [ApiExplorerSettings(GroupName = "v1")]
 [Authorize]
-public class BucketObjectsController(IMinioClient minioClient, IElasticClient _elasticClient) : ControllerBase
+public class BucketObjectsController(IMinioClient minioClient, ElasticsearchClient _elasticClient, IConfiguration configuration) : ControllerBase
 {
-    public IElasticClient ElasticClient { get; } = _elasticClient;
+    public ElasticsearchClient ElasticClient { get; } = _elasticClient;
 
     [HttpPost("ListObjects")]
     [ProducesResponseType(typeof(IList<Item>), (int)HttpStatusCode.OK)]
@@ -151,8 +151,16 @@ public async Task<ActionResult<FileUploadResponse>> FileUploader([FromForm] File
         // Generate Presigned URL
         var presignedUrl = await GeneratePresignedUrlAsync(bucketName, objectName, 24 * 60 * 60); // 24 hours
         
-        // Generate Direct URL
-        var directUrl = $"http://62.60.211.182:9000/{bucketName}/{objectName}";
+        // Generate Direct URL from configuration
+        var minioBase = configuration["MinIO:MinIOUrl"] ?? string.Empty;
+        if (!string.IsNullOrEmpty(minioBase) && !minioBase.StartsWith("http://") && !minioBase.StartsWith("https://"))
+        {
+            var scheme = configuration.GetValue<bool>("MinIO:UseSSL", false) ? "https" : "http";
+            minioBase = $"{scheme}://{minioBase}";
+        }
+        var directUrl = !string.IsNullOrEmpty(minioBase) 
+            ? $"{minioBase.TrimEnd('/')}/{bucketName}/{objectName}"
+            : $"/api/v1/buckets-objects/{bucketName}/{objectName}";
         
         // Generate API URL for download
         var apiDownloadUrl = $"/api/v1/buckets-objects/download/{bucketName}/{objectName}";

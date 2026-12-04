@@ -1,13 +1,26 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
+import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useQuasar } from 'quasar';
 import { useUnitsStore } from 'src/stores/units';
 import { useUnionsStore } from 'src/stores/unions';
 import { useSessionStore } from 'src/stores/session';
-import { ahvazNeighborhoods } from 'src/utils/ahvazGis';
-import AhvazLocationPickerMap from 'src/components/common/AhvazLocationPickerMap.vue';
+import { useConstantsStore } from 'src/stores/constants';
+import { ahvazNeighborhoods, findNeighborhoodByCoords } from 'src/utils/ahvazNeighborhoods';
+import NeshanLocationPickerMap from 'src/components/map/NeshanLocationPickerMap.vue';
+import RiskPill from 'src/components/gov/RiskPill.vue';
+import NonCoopBanner from 'src/components/gov/NonCoopBanner.vue';
+import AutoCompleteSelect from 'src/components/common/AutoCompleteSelect.vue';
 import { fa } from 'src/utils/fa';
+import { isValidIranianNationalCode, normalizeDigits, cleanPersianText } from 'src/utils/sharedValidators';
+import { requestCurrentBrowserPosition } from 'src/utils/browserGeolocation';
+import { optionalInspectorLocationSync } from 'src/services/optionalInspectorLocationSync';
+import {
+  containsNoSignPhrase,
+  evaluateFuzzyRisk,
+  parseInspectionReasonMetadata,
+} from 'src/utils/fuzzyRiskEngine';
+import type { InspectionReasonMetadata } from 'src/types/asnaf';
 import {
   Building2,
   User,
@@ -16,6 +29,9 @@ import {
   ChevronDown,
   Search,
   Check,
+  Crosshair,
+  Loader2,
+  Calendar,
 } from 'lucide-vue-next';
 
 const router = useRouter();
@@ -23,12 +39,24 @@ const $q = useQuasar();
 const unitsStore = useUnitsStore();
 const unionsStore = useUnionsStore();
 const sessionStore = useSessionStore();
+const constantsStore = useConstantsStore();
 
 // انتخاب اتحادیه با دراپ‌داون مدرن اختصاصی
 const unionOptions = computed(() => unionsStore.unions.map((u) => u.name));
 const isUnionDropdownOpen = ref(false);
 const unionSearch = ref('');
 const unionDropdownRef = ref<HTMLDivElement | null>(null);
+const unionSearchInputRef = ref<HTMLInputElement | null>(null);
+
+function toggleUnionDropdown(): void {
+  isUnionDropdownOpen.value = !isUnionDropdownOpen.value;
+  if (isUnionDropdownOpen.value) {
+    unionSearch.value = '';
+    setTimeout(() => {
+      unionSearchInputRef.value?.focus();
+    }, 50);
+  }
+}
 
 const filteredUnions = computed(() => {
   const query = unionSearch.value.trim().toLowerCase();
@@ -52,8 +80,16 @@ function handleClickOutside(event: MouseEvent): void {
 
 onMounted(() => {
   document.addEventListener('click', handleClickOutside);
+  if (unionsStore.unions.length === 0 && !unionsStore.loadingUnions) {
+    void unionsStore.fetchUnions();
+  }
+  void unitsStore.fetchFuzzyRiskSettings();
+  void loadInspectionReasons();
   if (sessionStore.session?.role === 'union' && sessionStore.session?.org) {
     selectedUnion.value = sessionStore.session.org;
+  }
+  if (sessionStore.session?.role === 'inspector' || sessionStore.session?.role === 'roomInspector') {
+    void unitsStore.fetchMissions({ onlyMine: true });
   }
 });
 
@@ -61,38 +97,92 @@ onBeforeUnmount(() => {
   document.removeEventListener('click', handleClickOutside);
 });
 
-// علت بازرسی: گزینه‌های قانونی شامل ماده ۲۷، ماده ۲۸ و عدم همکاری متصدی
-interface ViolationOption {
-  readonly id: 'article_27' | 'article_28' | 'non_cooperation';
-  readonly law: string;
-  readonly title: string;
+const violationOptions = ref<InspectionReasonMetadata[]>([]);
+const loadingReasons = ref(false);
+const selectedReasonId = ref('');
+const selectedPrimaryReasonId = ref('');
+
+function isNonCoopReason(opt: InspectionReasonMetadata): boolean {
+  return opt.constantValue === 'REASON_NON_COOPERATION' || opt.defaultNonCooperation;
 }
 
-const violationOptions: ViolationOption[] = [
-  {
-    id: 'article_27',
-    law: 'ماده ۲۷',
-    title: 'ماده ۲۷ قانون نظام صنفی (محل دایر شده بدون پروانه کسب)',
-  },
-  {
-    id: 'article_28',
-    law: 'ماده ۲۸',
-    title: 'ماده ۲۸ قانون نظام صنفی (تخلفات مقرراتی و صنفی واحد دارای پروانه)',
-  },
-  {
-    id: 'non_cooperation',
-    law: 'عدم همکاری',
-    title: 'عدم همکاری متصدی با بازرس میدانی در ارائه مدارک صنفی',
-  },
-];
+function isReasonSelected(opt: InspectionReasonMetadata): boolean {
+  if (isNonCoopReason(opt)) {
+    return hasNonCooperation.value || selectedReasonId.value === opt.id;
+  }
+  return selectedPrimaryReasonId.value === opt.id;
+}
+
+async function loadInspectionReasons(): Promise<void> {
+  loadingReasons.value = true;
+  try {
+    const items = await constantsStore.fetchChildrenByRootCode('INSPECTION_REASONS');
+    const parsed = items.map(parseInspectionReasonMetadata);
+    violationOptions.value = parsed;
+    if (parsed.length > 0 && !selectedReasonId.value) {
+      const firstPrimary = parsed.find((item) => !isNonCoopReason(item)) || parsed[0];
+      if (firstPrimary) {
+        selectViolation(firstPrimary);
+      }
+    }
+  } finally {
+    loadingReasons.value = false;
+  }
+}
 
 // Form fields
 const name = ref('');
-const selectedUnion = ref('اتحادیه خواربار و سوپرمارکت');
+const selectedUnion = ref('');
 const selectedCoords = ref<[number, number]>([31.34437, 48.6866]);
 const detectedNeighborhood = ref<string>('کیانپارس');
 const detectedRegion = ref<string>('منطقه ۲');
 const notes = ref('');
+
+const regionOptions = [
+  'منطقه ۱',
+  'منطقه ۲',
+  'منطقه ۳',
+  'منطقه ۴',
+  'منطقه ۵',
+  'منطقه ۶',
+  'منطقه ۷',
+  'منطقه ۸',
+];
+
+const availableNeighborhoods = computed(() => {
+  if (!detectedRegion.value) return ahvazNeighborhoods;
+  const filtered = ahvazNeighborhoods.filter((n) => n.region === detectedRegion.value);
+  return filtered.length > 0 ? filtered : ahvazNeighborhoods;
+});
+
+const manualFullAddress = ref('اهواز، منطقه ۲، کیانپارس، محور تجاری خیابان وهابی و چمران');
+const isAddressManuallyEdited = ref(false);
+
+watch([detectedNeighborhood, detectedRegion], ([newNeigh, newReg]) => {
+  if (!isAddressManuallyEdited.value) {
+    manualFullAddress.value = computeFullAddress(newNeigh, newReg);
+  }
+});
+
+function handleRegionChange(newReg: string): void {
+  detectedRegion.value = newReg;
+  const firstInRegion = ahvazNeighborhoods.find((n) => n.region === newReg);
+  if (firstInRegion) {
+    detectedNeighborhood.value = firstInRegion.name;
+    selectedCoords.value = [firstInRegion.center[0], firstInRegion.center[1]];
+  }
+}
+
+function handleNeighborhoodChange(newNeigh: string): void {
+  detectedNeighborhood.value = newNeigh;
+  const match = ahvazNeighborhoods.find((n) => n.name === newNeigh);
+  if (match) {
+    if (match.region && match.region !== detectedRegion.value) {
+      detectedRegion.value = match.region;
+    }
+    selectedCoords.value = [match.center[0], match.center[1]];
+  }
+}
 
 // مشخصات متصدی (طبق گام ۱ سند نیازمندی‌ها)
 const firstName = ref('');
@@ -100,14 +190,113 @@ const lastName = ref('');
 const nationalId = ref('');
 const mobile = ref('');
 const birthDate = ref('');
-const violation = ref(
-  violationOptions[0]?.title ?? 'ماده ۲۷ قانون نظام صنفی (محل دایر شده بدون پروانه کسب)'
+const violation = ref('');
+const hasLicense = ref(false);
+const hasNonCooperation = ref(false);
+const hasNoSignboard = ref(false);
+const isWarningExpired = ref(false);
+
+const autoDetectedNoSign = computed(() =>
+  containsNoSignPhrase(name.value, unitsStore.fuzzyRiskSettings),
 );
+const effectiveNoSign = computed(() => hasNoSignboard.value || autoDetectedNoSign.value);
+const liveRiskEvaluation = computed(() => {
+  const settings = unitsStore.fuzzyRiskSettings;
+  if (!settings) return null;
+  return evaluateFuzzyRisk(
+    {
+      noLicense: !hasLicense.value,
+      hasNonCooperation: hasNonCooperation.value,
+      hasNoSignboard: effectiveNoSign.value,
+      isWarningExpired: isWarningExpired.value,
+    },
+    settings,
+  );
+});
 
 const isSubmitting = ref(false);
+const isCapturingGps = ref(false);
+const locationPickerRef = ref<InstanceType<typeof NeshanLocationPickerMap> | null>(null);
 
-function selectViolation(opt: ViolationOption): void {
-  violation.value = opt.title;
+function captureCurrentLocationForShop(): void {
+  if (isCapturingGps.value) return;
+  isCapturingGps.value = true;
+
+  requestCurrentBrowserPosition({
+    onSuccess: (pos) => {
+      isCapturingGps.value = false;
+      selectedCoords.value = [pos.latitude, pos.longitude];
+
+      const geo = findNeighborhoodByCoords(pos.latitude, pos.longitude);
+      if (geo) {
+        detectedNeighborhood.value = geo.name;
+        detectedRegion.value = geo.region;
+        manualFullAddress.value = computeFullAddress(geo.name, geo.region);
+        isAddressManuallyEdited.value = false;
+      } else {
+        manualFullAddress.value = computeFullAddress(detectedNeighborhood.value, detectedRegion.value);
+      }
+
+      // Fly map smoothly to captured coordinates, move pin, and trigger Neshan reverse geocoding
+      locationPickerRef.value?.setLocationFromGps(pos.latitude, pos.longitude);
+
+      if (sessionStore.session?.role === 'inspector') {
+        optionalInspectorLocationSync.reportCapturedLocation(pos.latitude, pos.longitude);
+      }
+
+      $q.notify({
+        type: 'positive',
+        message: 'موقعیت فعلی شما با موفقیت به عنوان مختصات واحد صنفی ثبت گردید.',
+        ...(pos.accuracy > 0 ? { caption: `دقت تقریبی GPS: ${fa(pos.accuracy)} متر` } : {}),
+        position: 'top',
+        timeout: 3000,
+      });
+    },
+    onError: (err) => {
+      isCapturingGps.value = false;
+      $q.notify({
+        type: err.code === 'permission_denied' || err.code === 'insecure_context' ? 'warning' : 'negative',
+        message: err.message,
+        ...(err.caption ? { caption: err.caption } : {}),
+        position: 'top',
+        timeout: 5500,
+      });
+    },
+  });
+}
+
+function handlePickerGpsCaptured(coords: [number, number]): void {
+  if (sessionStore.session?.role === 'inspector') {
+    optionalInspectorLocationSync.reportCapturedLocation(coords[0], coords[1]);
+  }
+}
+
+function selectViolation(opt: InspectionReasonMetadata): void {
+  if (isNonCoopReason(opt)) {
+    const nextNonCoop = !hasNonCooperation.value;
+    if (!nextNonCoop && !selectedPrimaryReasonId.value) {
+      // اگر هیچ دلیل اصلی انتخاب نشده، امکان غیرفعال کردن تنها گزینه وجود ندارد
+      return;
+    }
+    hasNonCooperation.value = nextNonCoop;
+    const primaryOpt = violationOptions.value.find((item) => item.id === selectedPrimaryReasonId.value);
+    if (primaryOpt) {
+      selectedReasonId.value = primaryOpt.id;
+      violation.value = nextNonCoop ? `${primaryOpt.title} + ${opt.shortTitle}` : primaryOpt.title;
+    } else if (nextNonCoop) {
+      selectedReasonId.value = opt.id;
+      violation.value = opt.title;
+    }
+    return;
+  }
+
+  selectedPrimaryReasonId.value = opt.id;
+  selectedReasonId.value = opt.id;
+  violation.value = hasNonCooperation.value ? `${opt.title} + عدم همکاری با بازرس` : opt.title;
+  hasLicense.value = !opt.defaultNoLicense;
+  if (opt.defaultNoSign) {
+    hasNoSignboard.value = true;
+  }
 }
 
 // استخراج آدرس متنی دقیق و کامل از لوکیشن انتخاب‌شده روی نقشه
@@ -123,29 +312,45 @@ function computeFullAddress(neighName: string, reg: string): string {
 }
 
 const fullGeneratedAddress = computed(() => {
-  return computeFullAddress(detectedNeighborhood.value, detectedRegion.value);
+  return manualFullAddress.value.trim() || computeFullAddress(detectedNeighborhood.value, detectedRegion.value);
 });
 
 function handleLocationSelected(info: {
   latLng: [number, number];
   neighborhood?: string | undefined;
   region?: string | undefined;
+  formattedAddress?: string | undefined;
 }): void {
   selectedCoords.value = info.latLng;
-  if (info.neighborhood) {
-    detectedNeighborhood.value = info.neighborhood;
-  }
   if (info.region) {
     detectedRegion.value = info.region;
   }
+  if (info.neighborhood) {
+    detectedNeighborhood.value = info.neighborhood;
+  }
+  if (info.formattedAddress) {
+    manualFullAddress.value = info.formattedAddress;
+    isAddressManuallyEdited.value = false;
+  } else if (!isAddressManuallyEdited.value) {
+    manualFullAddress.value = computeFullAddress(detectedNeighborhood.value, detectedRegion.value);
+  }
 }
 
-function submitInspection(): void {
+async function submitInspection(): Promise<void> {
   const businessName = name.value.trim();
   if (!businessName) {
     $q.notify({
       type: 'warning',
       message: 'لطفاً نام واحد صنفی را وارد نمایید.',
+      position: 'top',
+    });
+    return;
+  }
+
+  if (!selectedUnion.value.trim()) {
+    $q.notify({
+      type: 'warning',
+      message: 'لطفاً رسته صنفی و اتحادیه مربوطه را انتخاب نمایید.',
       position: 'top',
     });
     return;
@@ -161,19 +366,10 @@ function submitInspection(): void {
   }
 
   const cleanNationalId = nationalId.value.trim();
-  if (!cleanNationalId || cleanNationalId.length !== 10 || !/^\d{10}$/.test(cleanNationalId)) {
+  if (cleanNationalId && !isValidIranianNationalCode(cleanNationalId)) {
     $q.notify({
       type: 'warning',
-      message: 'کد ملی متصدی باید دقیقاً ۱۰ رقم عددی باشد.',
-      position: 'top',
-    });
-    return;
-  }
-
-  if (!birthDate.value.trim()) {
-    $q.notify({
-      type: 'warning',
-      message: 'تاریخ تولد متصدی الزامی است.',
+      message: 'کد ملی متصدی ۱۰ رقمی معتبر نیست (کنترل رقم اعتبارسنجی ثبت احوال).',
       position: 'top',
     });
     return;
@@ -192,39 +388,224 @@ function submitInspection(): void {
   isSubmitting.value = true;
   try {
     const inspectorName = sessionStore.session?.name || 'بازرس میدانی';
+    const sessionUserId = sessionStore.session?.userId;
+    const sessionBaseProfileId = sessionStore.session?.baseProfileId;
+    const inspectorProfileId = sessionBaseProfileId || sessionUserId;
+    const warningNo = `WARN-${Date.now().toString().slice(-4)}`;
 
-    const newUnit = unitsStore.registerFieldInspection({
-      name: businessName,
-      hasSign: true,
-      operator: `${firstName.value.trim()} ${lastName.value.trim()}`,
-      nationalId: cleanNationalId,
-      mobile: cleanMobile,
-      birthDate: birthDate.value.trim(),
-      union: selectedUnion.value,
-      region: `اهواز - ${detectedRegion.value}`,
-      address: fullGeneratedAddress.value,
-      violation: violation.value,
-      warningNo: `WARN-${Date.now().toString().slice(-4)}`,
-      nonCooperation: false,
-      notes: notes.value.trim() || undefined,
-      inspector: inspectorName,
-      x: selectedCoords.value[0],
-      y: selectedCoords.value[1],
-    });
+    const matchingUnion = unionsStore.unions.find(
+      (u) => u.name === selectedUnion.value,
+    );
+    const resolvedUnionId = matchingUnion?.id || unionsStore.unions[0]?.id;
+    const matchingNeigh = ahvazNeighborhoods.find((n) => n.name === detectedNeighborhood.value);
+    const resolvedNeighId = matchingNeigh?.constantId;
+
+    const userRole = sessionStore.session?.role;
+    const isUnionInspector = userRole === 'inspector';
+    const isRoomInspector = userRole === 'roomInspector';
+
+    if (isUnionInspector || isRoomInspector) {
+      const toNormalizedJalali = (raw?: string | null): string => {
+        if (!raw) return '';
+        const norm = normalizeDigits(raw).trim();
+        const match = norm.match(/(\d{4})[/-](\d{1,2})[/-](\d{1,2})/);
+        if (!match) return '';
+        return `${match[1]}/${match[2]!.padStart(2, '0')}/${match[3]!.padStart(2, '0')}`;
+      };
+
+      const todayPersian = toNormalizedJalali(
+        new Intl.DateTimeFormat('fa-IR', {
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        }).format(new Date()),
+      );
+
+      const extractMissionDateRange = (
+        m: (typeof unitsStore.missions)[number],
+      ): { start: string; end: string } => {
+        let start = toNormalizedJalali(m.startDate || m.date);
+        let end = toNormalizedJalali(m.endDate || m.startDate || m.date);
+
+        if ((!start || !end) && m.notes) {
+          const normNotes = normalizeDigits(m.notes);
+          const rangeMatch = normNotes.match(
+            /بازه[:\s]*(\d{4}[/-]\d{1,2}[/-]\d{1,2})\s*تا\s*(\d{4}[/-]\d{1,2}[/-]\d{1,2})/,
+          );
+          if (rangeMatch) {
+            start = start || toNormalizedJalali(rangeMatch[1]);
+            end = end || toNormalizedJalali(rangeMatch[2]);
+          }
+        }
+
+        if (!start) {
+          start = toNormalizedJalali(m.date);
+        }
+        if (!end) {
+          end = start;
+        }
+        return { start, end };
+      };
+
+      const normalizePersian = (val?: string | null): string => {
+        if (!val) return '';
+        return cleanPersianText(normalizeDigits(val))
+          .replace(/[\u200c\u200b\s]+/g, ' ')
+          .trim()
+          .toLowerCase();
+      };
+
+      const curRegNorm = normalizePersian(detectedRegion.value);
+      const curNeighNorm = normalizePersian(detectedNeighborhood.value);
+
+      const matchingMission = unitsStore.missions.find((m) => {
+        // Check inspector ownership if profile id or user id is available
+        if (m.inspectorBaseProfileId) {
+          const mProfileId = m.inspectorBaseProfileId.toLowerCase();
+          const matchesProfile = sessionBaseProfileId && mProfileId === sessionBaseProfileId.toLowerCase();
+          const matchesUser = sessionUserId && mProfileId === sessionUserId.toLowerCase();
+          if (!matchesProfile && !matchesUser && (sessionBaseProfileId || sessionUserId)) {
+            return false;
+          }
+        }
+
+        const { start, end } = extractMissionDateRange(m);
+        if (start && todayPersian) {
+          if (todayPersian < start || (end && todayPersian > end)) {
+            return false;
+          }
+        }
+
+        const explicitNeighMatched =
+          Boolean(
+            resolvedNeighId &&
+              m.allowedNeighborhoodIds &&
+              m.allowedNeighborhoodIds.includes(resolvedNeighId),
+          ) ||
+          Boolean(
+            m.allowedNeighborhoodNames &&
+              m.allowedNeighborhoodNames.some((n) => {
+                const nNorm = normalizePersian(n).replace(/\([^)]*\)/g, '').trim();
+                const cNorm = curNeighNorm.replace(/\([^)]*\)/g, '').trim();
+                return Boolean(nNorm && cNorm && (nNorm.includes(cNorm) || cNorm.includes(nNorm)));
+              }),
+          );
+
+        const regionMatches =
+          !m.region ||
+          normalizePersian(m.region).includes(curRegNorm) ||
+          curRegNorm.includes(normalizePersian(m.region));
+
+        const fallbackNeighMatches =
+          (m.neighborhoodName &&
+            (normalizePersian(m.neighborhoodName).includes(curNeighNorm) ||
+              curNeighNorm.includes(normalizePersian(m.neighborhoodName)))) ||
+          (!m.allowedNeighborhoodIds?.length && !m.allowedNeighborhoodNames?.length && regionMatches);
+
+        return explicitNeighMatched || (regionMatches && fallbackNeighMatches);
+      });
+
+      if (!matchingMission) {
+        $q.notify({
+          type: 'negative',
+          message: `شما در تاریخ امروز (${todayPersian}) مأموریت فعال تأییدشده‌ای برای «${detectedRegion.value} - محله ${detectedNeighborhood.value}» ندارید. بازرسان صرفاً در بازه تاریخ اجرا تا تاریخ پایان مأموریت تخصیص‌یافته مجاز به ثبت سرکشی می‌باشند.`,
+          position: 'top',
+          timeout: 5500,
+        });
+        return;
+      }
+    }
+
+    const finalAddress = manualFullAddress.value.trim() || fullGeneratedAddress.value;
+
+    if (resolvedUnionId) {
+      const createdMission = await unitsStore.registerFieldInspectionAsync({
+        name: businessName,
+        hasSign: !effectiveNoSign.value,
+        operatorFirstName: firstName.value.trim(),
+        operatorLastName: lastName.value.trim(),
+        nationalId: cleanNationalId,
+        mobile: cleanMobile,
+        unionId: resolvedUnionId,
+        union: selectedUnion.value,
+        region: detectedRegion.value,
+        address: finalAddress,
+        violation: violation.value,
+        warningNo,
+        nonCooperation: hasNonCooperation.value,
+        hasLicense: hasLicense.value,
+        hasNoSignboard: effectiveNoSign.value,
+        isWarningExpired: isWarningExpired.value,
+        inspectionReasonConstantId: selectedReasonId.value || undefined,
+        notes: notes.value.trim() || undefined,
+        inspector: inspectorName,
+        inspectorBaseProfileId: inspectorProfileId,
+        latitude: selectedCoords.value[0],
+        longitude: selectedCoords.value[1],
+        neighborhoodConstantId: resolvedNeighId,
+      });
+
+      if (createdMission.smsSent) {
+        $q.notify({
+          type: 'info',
+          message: 'پیامک ابلاغ سرکشی به شماره همراه متصدی ارسال شد.',
+          ...(createdMission.smsStatusMessage ? { caption: createdMission.smsStatusMessage } : {}),
+          position: 'top',
+          timeout: 4500,
+        });
+      } else if (createdMission.smsStatusMessage) {
+        $q.notify({
+          type: 'warning',
+          message: 'ثبت انجام شد اما پیامک ارسال نشد.',
+          caption: createdMission.smsStatusMessage,
+          position: 'top',
+          timeout: 5000,
+        });
+      }
+    } else {
+      unitsStore.registerFieldInspection({
+        name: businessName,
+        hasSign: !effectiveNoSign.value,
+        operator: `${firstName.value.trim()} ${lastName.value.trim()}`,
+        nationalId: cleanNationalId,
+        mobile: cleanMobile,
+        union: selectedUnion.value,
+        region: detectedRegion.value,
+        address: finalAddress,
+        violation: violation.value,
+        warningNo,
+        nonCooperation: hasNonCooperation.value,
+        hasLicense: hasLicense.value,
+        isWarningExpired: isWarningExpired.value,
+        inspectionReasonConstantId: selectedReasonId.value || undefined,
+        notes: notes.value.trim() || undefined,
+        inspector: inspectorName,
+        x: selectedCoords.value[0],
+        y: selectedCoords.value[1],
+      });
+    }
 
     $q.notify({
       type: 'positive',
-      message: `سرکشی میدانی واحد «${newUnit.name}» با موفقیت ثبت شد و برگ اخطار بدوی ۷۲ ساعته صادر گردید.`,
-      caption: `شناسه پرونده: ${fa(newUnit.id)} · شماره اخطار: ${newUnit.warningNo}`,
+      message: `سرکشی میدانی واحد «${businessName}» با موفقیت ثبت شد و برگ اخطار بدوی ۷۲ ساعته صادر گردید.`,
+      caption: `شماره اخطار: ${warningNo}`,
       position: 'top',
       timeout: 4000,
     });
 
-    router.push('/missions/inspections/warnings');
-  } catch (error) {
+    const nextRoute =
+      sessionStore.session?.role === 'inspector'
+        ? '/missions/inspections'
+        : '/missions/inspections/warnings';
+    void router.push(nextRoute);
+  } catch (error: unknown) {
+    const errorMessage =
+      error instanceof Error
+        ? error.message
+        : 'خطا در ثبت سرکشی. لطفاً اطلاعات را مجدداً بررسی فرمایید.';
     $q.notify({
       type: 'negative',
-      message: 'خطا در ثبت سرکشی. لطفاً اطلاعات را مجدداً بررسی فرمایید.',
+      message: errorMessage,
       position: 'top',
     });
   } finally {
@@ -260,25 +641,28 @@ function submitInspection(): void {
                 <label class="field-label required">
                   علت بازرسی
                 </label>
-                <div class="violation-choices-grid">
+                <div v-if="loadingReasons" class="reasons-loading">
+                  در حال بارگذاری علل بازرسی از سامانه ثوابت...
+                </div>
+                <div v-else class="violation-choices-grid">
                   <div
                     v-for="opt in violationOptions"
                     :key="opt.id"
-                    :class="['violation-choice-card', violation === opt.title ? 'is-selected' : '']"
+                    :class="['violation-choice-card', isReasonSelected(opt) ? 'is-selected' : '']"
                     @click="selectViolation(opt)"
                     data-testid="violation-choice-card"
                   >
                     <div class="choice-top">
-                      <span class="custom-radio-dot" :class="{ 'is-checked': violation === opt.title }"></span>
+                      <span class="custom-radio-dot" :class="{ 'is-checked': isReasonSelected(opt) }"></span>
                       <span
                         class="choice-law-pill"
                         :class="{
-                          'pill-red': opt.id === 'article_27',
-                          'pill-amber': opt.id === 'article_28',
-                          'pill-rose': opt.id === 'non_cooperation',
+                          'pill-red': opt.constantValue.startsWith('REASON_ARTICLE_27'),
+                          'pill-amber': opt.constantValue.startsWith('REASON_ARTICLE_28'),
+                          'pill-rose': opt.constantValue === 'REASON_NON_COOPERATION',
                         }"
                       >
-                        {{ opt.law }}
+                        {{ opt.shortTitle }}
                       </span>
                     </div>
                     <div class="choice-content">
@@ -292,31 +676,36 @@ function submitInspection(): void {
               <div class="field-item">
                 <label class="field-label required">رسته صنفی و اتحادیه مربوطه</label>
                 <div ref="unionDropdownRef" class="custom-combobox-wrap" data-testid="reg-union-combobox">
-                  <button
-                    type="button"
+                  <div
                     class="combobox-trigger"
-                    @click="isUnionDropdownOpen = !isUnionDropdownOpen"
+                    @click="toggleUnionDropdown"
                     :class="{ 'is-open': isUnionDropdownOpen }"
+                    role="combobox"
                     aria-haspopup="listbox"
                     :aria-expanded="isUnionDropdownOpen"
                   >
-                    <div class="trigger-label-wrap">
-                      <Building2 class="icon-xs text-muted" />
-                      <span class="trigger-value">{{ selectedUnion }}</span>
-                    </div>
+                    <Building2 class="icon-xs text-muted combobox-icon" />
+                    <input
+                      v-model="selectedUnion"
+                      type="text"
+                      class="combobox-input"
+                      placeholder="انتخاب رسته صنفی و اتحادیه..."
+                      readonly
+                      data-testid="reg-union-input"
+                    />
                     <ChevronDown class="icon-xs text-muted trigger-chevron" :class="{ 'is-rotated': isUnionDropdownOpen }" />
-                  </button>
+                  </div>
 
                   <!-- Floating Dropdown Menu -->
                   <div v-if="isUnionDropdownOpen" class="combobox-dropdown" role="listbox">
                     <div class="dropdown-search-wrap">
                       <Search class="icon-xs text-muted" />
                       <input
+                        ref="unionSearchInputRef"
                         v-model="unionSearch"
                         type="text"
                         placeholder="جستجوی اتحادیه صنفی..."
                         class="dropdown-search-input"
-                        autofocus
                         @click.stop
                       />
                     </div>
@@ -344,8 +733,9 @@ function submitInspection(): void {
 
               <!-- نام واحد صنفی -->
               <div class="field-item">
-                <label class="field-label required">نام واحد صنفی</label>
+                <label class="field-label required" for="reg-business-name">نام واحد صنفی</label>
                 <input
+                  id="reg-business-name"
                   v-model="name"
                   type="text"
                   class="custom-input"
@@ -353,6 +743,80 @@ function submitInspection(): void {
                   required
                 />
               </div>
+
+              <!-- شاخص‌های ارزیابی ریسک فازی (SRS §4.2) -->
+              <fieldset class="risk-fieldset" data-testid="reg-fuzzy-risk-fieldset">
+                <legend class="risk-legend">شاخص‌های ارزیابی ریسک فازی و وضعیت تخلف</legend>
+
+                <div class="risk-toggles-grid">
+                  <label class="risk-check-label" for="reg-has-license">
+                    <input
+                      id="reg-has-license"
+                      v-model="hasLicense"
+                      type="checkbox"
+                      data-testid="reg-has-license-checkbox"
+                    />
+                    <span>دارای پروانه کسب معتبر است</span>
+                  </label>
+
+                  <label class="risk-check-label" for="reg-non-coop">
+                    <input
+                      id="reg-non-coop"
+                      v-model="hasNonCooperation"
+                      type="checkbox"
+                      data-testid="reg-non-coop-checkbox"
+                    />
+                    <span>عدم همکاری / ممانعت از بازرسی</span>
+                  </label>
+
+                  <label class="risk-check-label" for="reg-no-sign">
+                    <input
+                      id="reg-no-sign"
+                      v-model="hasNoSignboard"
+                      type="checkbox"
+                      data-testid="reg-no-sign-checkbox"
+                    />
+                    <span>
+                      واحد فاقد تابلو است
+                      <em v-if="autoDetectedNoSign" class="auto-detected-tag">(تشخیص خودکار از نام واحد)</em>
+                    </span>
+                  </label>
+
+                  <label class="risk-check-label" for="reg-warning-expired">
+                    <input
+                      id="reg-warning-expired"
+                      v-model="isWarningExpired"
+                      type="checkbox"
+                      data-testid="reg-warning-expired-checkbox"
+                    />
+                    <span>سابقه انقضای مهلت اخطار</span>
+                  </label>
+                </div>
+
+                <div
+                  v-if="liveRiskEvaluation"
+                  class="risk-preview-box"
+                  role="status"
+                  aria-live="polite"
+                  data-testid="reg-risk-preview"
+                >
+                  <div class="risk-preview-header">
+                    <span class="risk-preview-title">برآورد لحظه‌ای ریسک فازی:</span>
+                    <RiskPill
+                      :level="liveRiskEvaluation.level"
+                      :score="liveRiskEvaluation.score"
+                      :label="liveRiskEvaluation.levelTitlePersian"
+                    />
+                  </div>
+                  <p class="risk-preview-action">{{ liveRiskEvaluation.recommendedAction }}</p>
+                  <div v-if="liveRiskEvaluation.triggeredRules.length > 0" class="risk-rules-list">
+                    <span v-for="ruleTitle in liveRiskEvaluation.triggeredRules" :key="ruleTitle" class="risk-rule-chip">
+                      {{ ruleTitle }}
+                    </span>
+                  </div>
+                  <NonCoopBanner v-if="hasNonCooperation" />
+                </div>
+              </fieldset>
             </div>
           </div>
 
@@ -366,20 +830,26 @@ function submitInspection(): void {
             <div class="fields-group">
               <div class="grid-2-cols">
                 <div class="field-item">
-                  <label class="field-label required">نام متصدی</label>
+                  <label for="reg-firstname" class="field-label required">نام متصدی</label>
                   <input
+                    id="reg-firstname"
                     v-model="firstName"
                     type="text"
+                    autocomplete="given-name"
+                    enterkeyhint="next"
                     class="custom-input"
                     data-testid="reg-firstname-input"
                     required
                   />
                 </div>
                 <div class="field-item">
-                  <label class="field-label required">نام خانوادگی متصدی</label>
+                  <label for="reg-lastname" class="field-label required">نام خانوادگی متصدی</label>
                   <input
+                    id="reg-lastname"
                     v-model="lastName"
                     type="text"
+                    autocomplete="family-name"
+                    enterkeyhint="next"
                     class="custom-input"
                     data-testid="reg-lastname-input"
                     required
@@ -389,39 +859,37 @@ function submitInspection(): void {
 
               <div class="grid-2-cols">
                 <div class="field-item">
-                  <label class="field-label required">کد ملی (۱۰ رقم)</label>
+                  <label for="reg-nationalid" class="field-label">کد ملی (۱۰ رقم - اختیاری)</label>
                   <input
+                    id="reg-nationalid"
                     v-model="nationalId"
                     type="text"
+                    inputmode="numeric"
+                    pattern="\d{10}"
                     dir="ltr"
                     maxlength="10"
+                    autocorrect="off"
+                    spellcheck="false"
+                    enterkeyhint="next"
                     class="custom-input text-left"
                     data-testid="reg-nationalid-input"
-                    required
-                  />
-                </div>
-                <div class="field-item">
-                  <label class="field-label required">تاریخ تولد متصدی</label>
-                  <input
-                    v-model="birthDate"
-                    type="text"
-                    dir="ltr"
-                    class="custom-input text-left"
-                    data-testid="reg-birthdate-input"
-                    required
                   />
                 </div>
               </div>
 
               <div class="field-item">
-                <label class="field-label required">
+                <label for="reg-mobile" class="field-label required">
                   شماره تلفن همراه
                 </label>
                 <input
+                  id="reg-mobile"
                   v-model="mobile"
-                  type="text"
+                  type="tel"
+                  inputmode="tel"
+                  autocomplete="tel"
                   dir="ltr"
                   maxlength="11"
+                  enterkeyhint="next"
                   class="custom-input text-left"
                   data-testid="reg-mobile-input"
                   required
@@ -442,17 +910,33 @@ function submitInspection(): void {
             <div class="fields-group">
               <!-- Interactive GIS Location Picker Map -->
               <div class="map-picker-wrap">
-                <label class="field-label required">
-                  تعیین موقعیت واحد صنفی
-                </label>
-                <AhvazLocationPickerMap
+                <div class="picker-header-row">
+                  <label class="field-label required">
+                    تعیین موقعیت واحد صنفی
+                  </label>
+                  <button
+                    type="button"
+                    class="btn-capture-shop-gps"
+                    :disabled="isCapturingGps"
+                    data-testid="btn-capture-shop-gps"
+                    @click="captureCurrentLocationForShop"
+                  >
+                    <Loader2 v-if="isCapturingGps" class="icon-xs spin" />
+                    <Crosshair v-else class="icon-xs" />
+                    <span>{{ isCapturingGps ? 'در حال ثبت موقعیت...' : 'ثبت موقعیت فعلی واحد (GPS)' }}</span>
+                  </button>
+                </div>
+                <NeshanLocationPickerMap
+                  ref="locationPickerRef"
                   :lat-lng="selectedCoords"
-                  @update:lat-lng="(coords) => selectedCoords = coords"
+                  :show-top-gps-button="false"
+                  @update:lat-lng="(coords) => (selectedCoords = coords)"
                   @location-selected="handleLocationSelected"
+                  @gps-captured="handlePickerGpsCaptured"
                 />
               </div>
 
-              <!-- آدرس متنی کامل استخراج‌شده از روی نقشه برای چک کردن -->
+              <!-- آدرس متنی کامل استخراج‌شده از روی نقشه برای چک کردن با امکان ویرایش دستی -->
               <div class="detected-address-card" data-testid="detected-address-card">
                 <div class="address-header">
                   <div class="header-main">
@@ -466,7 +950,44 @@ function submitInspection(): void {
                     <span class="address-sub-tag">محله: <strong>{{ detectedNeighborhood }}</strong></span>
                     <span class="address-sub-tag">منطقه شهرداری: <strong>{{ detectedRegion }}</strong></span>
                   </div>
-                  <p class="address-full-text">{{ fullGeneratedAddress }}</p>
+
+                  <!-- کنترل‌های ویرایش دستی منطقه و محله -->
+                  <div class="address-manual-edit-grid">
+                    <div class="manual-edit-item">
+                      <label class="manual-edit-label">ویرایش منطقه شهرداری:</label>
+                      <AutoCompleteSelect
+                        :model-value="detectedRegion"
+                        :options="regionOptions"
+                        test-id="edit-detected-region"
+                        placeholder="جستجو و انتخاب منطقه..."
+                        @update:model-value="(val) => val && handleRegionChange(String(val))"
+                      />
+                    </div>
+
+                    <div class="manual-edit-item">
+                      <label class="manual-edit-label">ویرایش محله:</label>
+                      <AutoCompleteSelect
+                        :model-value="detectedNeighborhood"
+                        :options="availableNeighborhoods.map((n) => ({ label: `${n.name} (${n.region})`, value: n.name }))"
+                        test-id="edit-detected-neighborhood"
+                        placeholder="جستجو و انتخاب محله..."
+                        @update:model-value="(val) => val && handleNeighborhoodChange(String(val))"
+                      />
+                    </div>
+                  </div>
+
+                  <!-- کنترل ویرایش متن آدرس -->
+                  <div class="manual-address-text-wrap">
+                    <label class="manual-edit-label">ویرایش متن آدرس (کوچه، پلاک، جزئیات):</label>
+                    <textarea
+                      v-model="manualFullAddress"
+                      rows="2"
+                      class="custom-textarea manual-address-textarea"
+                      placeholder=""
+                      data-testid="edit-detected-address-text"
+                      @input="isAddressManuallyEdited = true"
+                    ></textarea>
+                  </div>
                 </div>
               </div>
 
@@ -715,6 +1236,7 @@ function submitInspection(): void {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 0.5rem;
   width: 100%;
   height: 2.65rem;
   padding: 0 0.85rem;
@@ -723,7 +1245,6 @@ function submitInspection(): void {
   background: var(--background);
   color: var(--foreground);
   font-size: 0.85rem;
-  font-weight: 600;
   cursor: pointer;
   text-align: right;
   transition: all 0.2s ease;
@@ -737,17 +1258,27 @@ function submitInspection(): void {
     box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15);
   }
 
-  .trigger-label-wrap {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .combobox-icon {
+    flex-shrink: 0;
   }
 
-  .trigger-value {
+  .combobox-input {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    outline: none;
+    background: transparent;
     color: var(--foreground);
+    font-size: 0.85rem;
+    font-weight: 600;
+    cursor: pointer;
+    text-align: right;
+    padding: 0;
+
+    &::placeholder {
+      color: var(--muted-foreground);
+      font-weight: 400;
+    }
   }
 
   .trigger-chevron {
@@ -860,6 +1391,43 @@ function submitInspection(): void {
   }
 }
 
+.date-picker-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.date-input {
+  direction: ltr !important;
+  text-align: left !important;
+  padding-left: 0.85rem !important;
+  padding-right: 2.75rem !important;
+}
+
+.calendar-trigger-btn {
+  position: absolute;
+  right: 0.35rem !important;
+  left: auto !important;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  background-color: var(--secondary, #f1f5f9);
+  border: 1px solid var(--border, #cbd5e1);
+  border-radius: 0.5rem;
+  color: var(--primary, #2563eb);
+  cursor: pointer;
+  z-index: 2;
+  transition: all 0.2s ease;
+
+  &:hover {
+    background-color: var(--primary, #2563eb);
+    color: #ffffff;
+  }
+}
+
 .custom-textarea {
   width: 100%;
   border-radius: 0.7rem;
@@ -894,6 +1462,40 @@ function submitInspection(): void {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
+}
+
+.picker-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.btn-capture-shop-gps {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.35rem 0.75rem;
+  font-size: 0.78rem;
+  font-weight: 700;
+  border-radius: 0.5rem;
+  border: 1px solid rgba(37, 99, 235, 0.3);
+  background: rgba(37, 99, 235, 0.08);
+  color: #2563eb;
+  cursor: pointer;
+  transition: all 0.15s ease;
+
+  &:hover:not(:disabled) {
+    background: #2563eb;
+    color: #ffffff;
+    box-shadow: 0 2px 8px rgba(37, 99, 235, 0.3);
+  }
+
+  &:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
 }
 
 /* Detected Address Card Under Map */
@@ -974,6 +1576,72 @@ function submitInspection(): void {
     border-radius: 0.6rem;
     border: 1px solid var(--border);
   }
+
+  .address-manual-edit-grid {
+    display: grid;
+    grid-template-columns: repeat(1, 1fr);
+    gap: 0.6rem;
+    margin-top: 0.35rem;
+
+    @media (min-width: 640px) {
+      grid-template-columns: repeat(2, 1fr);
+    }
+
+    .manual-edit-item {
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+
+      .manual-edit-label {
+        font-size: 0.75rem;
+        font-weight: 600;
+        color: var(--muted-foreground);
+      }
+
+      .manual-edit-select {
+        width: 100%;
+        padding: 0.45rem 0.65rem;
+        border-radius: 0.55rem;
+        border: 1px solid var(--border);
+        background: var(--card);
+        color: var(--foreground);
+        font-size: 0.825rem;
+        font-weight: 600;
+        outline: none;
+        cursor: pointer;
+
+        &:focus {
+          border-color: var(--primary);
+          box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.15);
+        }
+      }
+    }
+  }
+
+  .manual-address-text-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    margin-top: 0.35rem;
+
+    .manual-edit-label {
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--muted-foreground);
+    }
+
+    .manual-address-textarea {
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: var(--foreground);
+      line-height: 1.5;
+      padding: 0.5rem 0.75rem;
+      background: var(--card);
+      border-radius: 0.6rem;
+      border: 1px solid var(--border);
+      min-height: 3.5rem;
+    }
+  }
 }
 
 .notes-field-wrap {
@@ -1045,5 +1713,98 @@ function submitInspection(): void {
 
 .text-left {
   text-align: left;
+}
+
+.reasons-loading {
+  font-size: 0.85rem;
+  color: var(--muted-foreground);
+  padding: 0.5rem 0;
+}
+
+.risk-fieldset {
+  border: 1px solid var(--border);
+  border-radius: 0.9rem;
+  padding: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  background: oklch(from var(--muted) l c h / 35%);
+}
+
+.risk-legend {
+  padding-inline: 0.5rem;
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: var(--foreground);
+}
+
+.risk-toggles-grid {
+  display: grid;
+  grid-template-columns: repeat(1, minmax(0, 1fr));
+  gap: 0.6rem;
+
+  @media (min-width: 640px) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.risk-check-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.825rem;
+  font-weight: 500;
+  color: var(--foreground);
+  cursor: pointer;
+}
+
+.auto-detected-tag {
+  font-style: normal;
+  font-size: 0.725rem;
+  color: var(--warning-foreground);
+}
+
+.risk-preview-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.85rem;
+  border-radius: 0.75rem;
+  border: 1px solid var(--border);
+  background: var(--card);
+}
+
+.risk-preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.risk-preview-title {
+  font-size: 0.8125rem;
+  font-weight: 700;
+  color: var(--foreground);
+}
+
+.risk-preview-action {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.risk-rules-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.risk-rule-chip {
+  font-size: 0.72rem;
+  padding: 0.125rem 0.5rem;
+  border-radius: 9999px;
+  background: var(--muted);
+  color: var(--foreground);
 }
 </style>

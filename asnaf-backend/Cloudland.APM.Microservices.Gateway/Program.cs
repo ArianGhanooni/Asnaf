@@ -10,22 +10,56 @@ using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
-using Microsoft.OpenApi.Models;
+using Microsoft.OpenApi;
 using Ocelot.DependencyInjection;
+using Cloudland.APM.Models.Configuration;
 using Ocelot.Middleware;
 using Ocelot.Provider.Polly;
 using Scalar.AspNetCore;
 
+EnvLoader.Load();
 var builder = WebApplication.CreateBuilder(args);
-var configuredUrls = builder.Configuration.GetValue<string>("Urls") ?? "http://localhost:6701";
+var configuredUrls = Environment.GetEnvironmentVariable("Urls__Gateway")
+    ?? builder.Configuration.GetValue<string>("Urls:Gateway")
+    ?? builder.Configuration.GetValue<string>("Urls__Gateway");
+if (string.IsNullOrWhiteSpace(configuredUrls))
+{
+    throw new InvalidOperationException("Urls__Gateway is required in .env file.");
+}
 builder.WebHost.UseUrls(configuredUrls);
-var configuration = new ConfigurationBuilder()
-    .SetBasePath(Directory.GetCurrentDirectory())
-    .AddJsonFile("appsettings.json")
-    .AddJsonFile("ocelot.json", false, true)
-    .Build();
+
+// Dynamic In-Memory substitution for ocelot.json from .env
+var authHost = builder.Configuration.GetValue<string>("Services:Authentication:Host") ?? "localhost";
+var authPort = builder.Configuration.GetValue<string>("Services:Authentication:Port");
+var appMgmtHost = builder.Configuration.GetValue<string>("Services:AppManagement:Host") ?? "localhost";
+var appMgmtPort = builder.Configuration.GetValue<string>("Services:AppManagement:Port");
+var asnafHost = builder.Configuration.GetValue<string>("Services:Asnaf:Host") ?? "localhost";
+var asnafPort = builder.Configuration.GetValue<string>("Services:Asnaf:Port");
+var storageHost = builder.Configuration.GetValue<string>("Services:Storage:Host") ?? "localhost";
+var storagePort = builder.Configuration.GetValue<string>("Services:Storage:Port") ?? "20002";
+
+if (string.IsNullOrWhiteSpace(authPort) || string.IsNullOrWhiteSpace(appMgmtPort) || string.IsNullOrWhiteSpace(asnafPort))
+{
+    throw new InvalidOperationException("Services:Authentication:Port, Services:AppManagement:Port, and Services:Asnaf:Port are required in .env for Gateway routing.");
+}
+
+var ocelotTemplate = File.ReadAllText("ocelot.json");
+var renderedOcelot = ocelotTemplate
+    .Replace("${AUTH_SERVICE_HOST}", authHost)
+    .Replace("${AUTH_SERVICE_PORT}", authPort)
+    .Replace("${APPMGMT_SERVICE_HOST}", appMgmtHost)
+    .Replace("${APPMGMT_SERVICE_PORT}", appMgmtPort)
+    .Replace("${ASNAF_SERVICE_HOST}", asnafHost)
+    .Replace("${ASNAF_SERVICE_PORT}", asnafPort)
+    .Replace("${STORAGE_SERVICE_HOST}", storageHost)
+    .Replace("${STORAGE_SERVICE_PORT}", storagePort);
+
+var ocelotStream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(renderedOcelot));
+builder.Configuration.AddJsonStream(ocelotStream);
+var configuration = builder.Configuration;
 
 var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>();
+Console.WriteLine($"[CORS] Gateway Configured Allowed Origins: {(allowedOrigins != null && allowedOrigins.Length > 0 ? string.Join(", ", allowedOrigins) : "NONE / AllowAnyOrigin")}");
 
 builder.Services.AddCors(options =>
 {
@@ -72,17 +106,10 @@ builder.Services.AddSwaggerGen(opt =>
         Type = SecuritySchemeType.Http,
         Scheme = "Bearer"
     });
-    opt.AddSecurityRequirement(new OpenApiSecurityRequirement
+    opt.AddSecurityRequirement(document => new OpenApiSecurityRequirement
     {
         {
-            new OpenApiSecurityScheme
-            {
-                Reference = new OpenApiReference
-                {
-                    Id = "Bearer",
-                    Type = ReferenceType.SecurityScheme
-                }
-            },
+            new OpenApiSecuritySchemeReference("Bearer", document),
             []
         }
     });
@@ -103,7 +130,17 @@ builder.Services.AddJwtAuthentication(configuration);
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddOcelot(configuration).AddPolly();
 builder.Services.AddHealthChecks();
-builder.Services.AddExceptionless();
+builder.Services.AddExceptionless(options =>
+{
+    var apiKey = configuration["Exceptionless:ApiKey"];
+    options.ApiKey = string.IsNullOrWhiteSpace(apiKey)
+        ? "oPeBhIG9Ce3j78AAhZziBUrWkDNBxrXMq6uFhSsf"
+        : apiKey;
+    var serverUrl = configuration["Exceptionless:ServerUrl"];
+    options.ServerUrl = string.IsNullOrWhiteSpace(serverUrl)
+        ? "https://log.ailand.ai"
+        : serverUrl;
+});
 
 builder.Services.AddOpenApi();
 builder.Services.AddOutputCache(options =>
@@ -126,7 +163,7 @@ builder.Services.AddProblemDetails();
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-    options.KnownNetworks.Clear();
+    options.KnownIPNetworks.Clear();
     options.KnownProxies.Clear();
 });
 
@@ -169,5 +206,4 @@ app.MapOpenApi()
     .CacheOutput();
 app.MapControllers();
 await app.UseOcelot();
-var urls = builder.Configuration.GetValue<string>("Urls") ?? "http://localhost:6701";
 await app.RunAsync();

@@ -6,20 +6,28 @@ import { useUnitsStore } from 'src/stores/units';
 import { useSessionStore } from 'src/stores/session';
 import type { Unit } from 'src/types/asnaf';
 import { fa } from 'src/utils/fa';
-import AhvazInspectionHeatmap from 'src/components/inspections/AhvazInspectionHeatmap.vue';
+import NeshanHeatmapMap from 'src/components/map/NeshanHeatmapMap.vue';
 import EditOperatorModal from 'src/components/inspections/EditOperatorModal.vue';
+import NavigationChooserDialog from 'src/components/common/NavigationChooserDialog.vue';
+import RiskPill from 'src/components/gov/RiskPill.vue';
+import NonCoopBanner from 'src/components/gov/NonCoopBanner.vue';
+import ShopRiskDetailDialog from 'src/components/missions/ShopRiskDetailDialog.vue';
+import { extractRealCoords } from 'src/components/map/olHelpers';
+import { parseJalaliToIso } from 'src/utils/jalali';
+import { normalizeDigits } from 'src/utils/sharedValidators';
 import {
   Search,
   Calendar,
   AlertOctagon,
   Edit3,
   Send,
-  CheckCircle,
   Building2,
   MapPin,
+  Navigation,
   Phone,
   User,
   ShieldAlert,
+  LogOut,
   X,
 } from 'lucide-vue-next';
 
@@ -31,7 +39,7 @@ const sessionStore = useSessionStore();
 
 const isStaff = computed(() => {
   const role = sessionStore.session?.role;
-  return role === 'general' || role === 'union' || role === 'admin';
+  return role === 'admin' || role === 'bossRoom' || role === 'roomInspector';
 });
 
 const searchQuery = ref('');
@@ -49,31 +57,168 @@ watch(
 // Modal states
 const showEditModal = ref(false);
 const activeUnitForEdit = ref<Unit | null>(null);
+const showRiskDetailDialog = ref(false);
+const riskDetailUnit = ref<Unit | null>(null);
+
+function openRiskDetail(u: Unit): void {
+  riskDetailUnit.value = u;
+  showRiskDetailDialog.value = true;
+}
 
 // واحدهای اخطار ۷۲ ساعته (warning_1 یا وضعیت اخطار اولیه)
+const userRole = computed(() => sessionStore.session?.role || 'general');
+const userName = computed(() => sessionStore.session?.name || '');
+
+const userStageMissions = computed(() => {
+  const allMissions = unitsStore.missions;
+  if (userRole.value === 'inspector') {
+    const cur = userName.value;
+    return allMissions.filter(
+      (m) =>
+        m.inspector === cur ||
+        cur.includes(m.inspector) ||
+        m.inspector.includes(cur)
+    );
+  }
+  return allMissions;
+});
+
+function isSealStage(u: Unit): boolean {
+  const relatedMission = unitsStore.missions.find((m) => m.shopId === u.backendId);
+  const traceStatuses = relatedMission?.traces?.map((t) => (t.missionStatus || '').toLowerCase()) || [];
+  return (
+    traceStatuses.includes('amaken_secondary') ||
+    traceStatuses.includes('warning_2') ||
+    traceStatuses.includes('seal_requested') ||
+    ['amaken_secondary', 'warning_2', 'seal_ordered', 'readySeal', 'seal_requested'].includes(u.status)
+  );
+}
+
+function countWorkingDaysBetween(startDate: Date, endDate: Date): number {
+  const start = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate());
+  const end = new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate());
+  if (end <= start) return 0;
+  let workingDays = 0;
+  const cursor = new Date(start);
+  while (cursor < end) {
+    cursor.setDate(cursor.getDate() + 1);
+    if (cursor.getDay() !== 5) {
+      workingDays++;
+    }
+  }
+  return workingDays;
+}
+
+function resolveUnitStageStartDate(u: Unit): Date {
+  if (u.createAt) {
+    const parsedIso = new Date(u.createAt);
+    if (!Number.isNaN(parsedIso.getTime())) return parsedIso;
+  }
+  const persianStr = isSealStage(u)
+    ? (u.warning2Date || u.sealRequestedDate || u.warning1Date || u.date)
+    : (u.warning1Date || u.date);
+  if (persianStr) {
+    const iso = parseJalaliToIso(normalizeDigits(persianStr));
+    if (iso) {
+      const greg = new Date(iso);
+      if (!Number.isNaN(greg.getTime())) return greg;
+    }
+  }
+  return new Date();
+}
+
+function hasInspectorDeadlineExpired(u: Unit): boolean {
+  const totalAllowedWorkingDays = isSealStage(u) ? 10 : 3;
+  const startDate = resolveUnitStageStartDate(u);
+  const elapsedWorkingDays = countWorkingDaysBetween(startDate, new Date());
+  return elapsedWorkingDays >= totalAllowedWorkingDays;
+}
+
 const warningUnits = computed<Unit[]>(() => {
-  const isUnion = sessionStore.session?.role === 'union';
-  const userOrg = sessionStore.session?.org || '';
+  const myProfileId = (sessionStore.session?.baseProfileId || sessionStore.session?.userId || '').toLowerCase();
+  if (!myProfileId) return [];
+
   return unitsStore.units
-    .filter((u) => u.status === 'warning_1' || u.status === 'warning')
+    .filter((u) => ['warning_1', 'warning_72h', 'warning', 'new_inspection', 'field_inspection'].includes(u.status))
     .filter((u) => {
-      if (!isUnion || !userOrg) return true;
-      return u.union.includes(userOrg) || userOrg.includes(u.union) || u.union.includes('نانوایان');
+      if (u.inspectorBaseProfileId && u.inspectorBaseProfileId.toLowerCase() === myProfileId) {
+        return true;
+      }
+      return unitsStore.missions.some((m) => {
+        const matchesUnit =
+          (u.backendId && m.shopId === u.backendId) ||
+          (u.missionId && m.backendId === u.missionId);
+        return matchesUnit && Boolean(m.inspectorBaseProfileId && m.inspectorBaseProfileId.toLowerCase() === myProfileId);
+      });
     });
 });
 
-const filteredUnits = computed<Unit[]>(() => {
-  const q = searchQuery.value.trim().toLowerCase();
-  if (!q) return warningUnits.value;
-  return warningUnits.value.filter(
-    (u) =>
-      u.name.toLowerCase().includes(q) ||
-      u.operator.toLowerCase().includes(q) ||
-      u.union.toLowerCase().includes(q) ||
-      u.address.toLowerCase().includes(q) ||
-      u.nationalId.includes(q)
-  );
+function handleVacateUnit(u: Unit): void {
+  $q.dialog({
+    title: 'تأیید تخلیه واحد صنفی',
+    message: `آیا تخلیه کامل واحد صنفی «${u.name}» از محل کسب تأیید می‌شود؟ با ثبت این مورد، پرونده به وضعیت «تخلیه واحد صنفی» تغییر یافته و از لیست اخطار خارج می‌شود.`,
+    prompt: {
+      model: '',
+      type: 'text',
+      label: 'توضیحات بازرس (اختیاری)',
+    },
+    cancel: { label: 'انصراف', flat: true, color: 'grey-7' },
+    ok: { label: 'تأیید و ثبت تخلیه', color: 'deep-orange', unelevated: true },
+    persistent: true,
+  }).onOk((notes: string) => {
+    const user = sessionStore.session?.name || 'بازرس اتاق اصناف';
+    unitsStore.vacateUnit(u.id, notes || '', user);
+    $q.notify({
+      type: 'info',
+      message: `تخلیه واحد صنفی «${u.name}» با موفقیت ثبت و از لیست اخطار خارج شد.`,
+      position: 'top',
+    });
+  });
+}
+
+const currentPage = ref(1);
+const pageSize = ref(20);
+const totalCount = computed(() => unitsStore.pagedShopsMeta.totalCount);
+const totalPages = computed(() => unitsStore.pagedShopsMeta.totalPages);
+let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+async function loadPagedWarnings(resetPage = false): Promise<void> {
+  if (resetPage && currentPage.value !== 1) {
+    currentPage.value = 1;
+    return;
+  }
+  await unitsStore.fetchPagedShops({
+    page: currentPage.value,
+    pageSize: pageSize.value,
+    status: 'warning_1,warning_72h,warning',
+    search: searchQuery.value.trim() || undefined,
+    sortBy: 'risk_desc',
+    onlyAssignedToCurrentInspector: true,
+  });
+}
+
+watch([currentPage, pageSize], ([newPage, newSize], [oldPage, oldSize]) => {
+  if (newSize !== oldSize && newPage !== 1) {
+    currentPage.value = 1;
+    return;
+  }
+  if (newPage !== oldPage || newSize !== oldSize) {
+    void loadPagedWarnings(false);
+  }
 });
+
+watch(searchQuery, () => {
+  if (searchDebounceTimer !== null) {
+    clearTimeout(searchDebounceTimer);
+  }
+  searchDebounceTimer = setTimeout(() => {
+    void loadPagedWarnings(true);
+  }, 350);
+});
+
+void loadPagedWarnings(false);
+
+const filteredUnits = computed<Unit[]>(() => unitsStore.pagedShopUnits);
 
 function handleSelectUnit(u: Unit): void {
   selectedUnitId.value = u.id;
@@ -105,36 +250,6 @@ function formatInspectionReason(v: string | undefined): string {
   return 'ماده ۲۷ قانون نظام صنفی';
 }
 
-// Dialog 1: منع پیگیری
-const showResolveModal = ref(false);
-const targetUnitForResolve = ref<Unit | null>(null);
-const resolveReason = ref('تطبیق پروانه کسب و رفع کامل تخلف در سرکشی میدانی');
-
-function handleResolveViolation(u: Unit): void {
-  targetUnitForResolve.value = u;
-  resolveReason.value = 'تطبیق پروانه کسب و رفع کامل تخلف در سرکشی میدانی';
-  showResolveModal.value = true;
-}
-
-function confirmResolve(): void {
-  if (!targetUnitForResolve.value) return;
-  const u = targetUnitForResolve.value;
-  const inspectorName = sessionStore.session?.name || 'بازرس میدانی';
-  unitsStore.submitUnionDismissalDraft(
-    u.id,
-    'dismissal',
-    `LET-${Date.now().toString().slice(-4)}`,
-    '۱۴۰۵/۱۲/۲۹',
-    inspectorName
-  );
-  $q.notify({
-    type: 'positive',
-    message: `منع پیگیری واحد «${u.name}» ثبت و جهت لغو اخطار به اتحادیه ارسال شد.`,
-    position: 'top',
-  });
-  showResolveModal.value = false;
-}
-
 // Dialog 2: عدم همکاری
 const showNonCooperationModal = ref(false);
 const targetUnitForNonCooperation = ref<Unit | null>(null);
@@ -161,6 +276,17 @@ function confirmNonCooperation(): void {
       nonCooperation: true,
     },
   });
+  const relatedMission = unitsStore.missions.find((m) => m.shopId === u.backendId && m.backendId);
+  if (relatedMission?.backendId) {
+    void unitsStore
+      .addMissionTraceAsync(
+        relatedMission.backendId,
+        relatedMission.latestStatus || u.status,
+        notesText || 'عدم همکاری با بازرس',
+        { hasNonCooperation: true },
+      )
+      .catch(() => undefined);
+  }
   unitsStore.addAudit(inspectorName, 'ثبت عدم همکاری متصدی', `واحد: ${u.name} (شناسه: ${u.id})`);
   $q.notify({
     type: 'warning',
@@ -191,6 +317,27 @@ function confirmEscalateToAmaken(): void {
   });
   showAmakenModal.value = false;
 }
+
+// Dialog: انتخاب مسیریاب
+const showNavigationModal = ref(false);
+const activeUnitForNav = ref<Unit | null>(null);
+const activeNavCoords = ref<[number, number]>([31.32, 48.68]);
+
+function handleNavigateUnit(u: Unit): void {
+  const coords = extractRealCoords(u as unknown as Record<string, unknown>);
+  if (!coords) {
+    $q.notify({
+      type: 'warning',
+      message: `موقعیت مکانی دقیق برای واحد «${u.name}» ثبت نشده است.`,
+      caption: 'لطفاً موقعیت را از روی نقشه یا ویرایش متصدی تکمیل نمایید.',
+      position: 'top',
+    });
+    return;
+  }
+  activeUnitForNav.value = u;
+  activeNavCoords.value = coords;
+  showNavigationModal.value = true;
+}
 </script>
 
 <template>
@@ -202,11 +349,11 @@ function confirmEscalateToAmaken(): void {
       </div>
     </div>
 
-    <!-- Ahvaz Interactive Heatmap -->
-    <AhvazInspectionHeatmap
-      :units="filteredUnits"
+    <!-- Neshan Interactive Heatmap -->
+    <NeshanHeatmapMap
+      :units="warningUnits"
+      :missions="userStageMissions"
       :selected-unit-id="selectedUnitId"
-      stage="warning_1"
       stage-title="موقعیت واحد صنفی"
       height="400px"
       @select-unit="handleSelectUnit"
@@ -238,16 +385,21 @@ function confirmEscalateToAmaken(): void {
             <h3 class="unit-name">{{ u.name }}</h3>
             <span class="unit-union">{{ u.union }}</span>
           </div>
+          <RiskPill
+            :level="u.riskLevel || 'low'"
+            :score="u.riskScore"
+            :label="u.riskLevelTitlePersian"
+          />
+        </div>
+
+        <div v-if="u.risk.nonCooperation" class="unit-banners-stack">
+          <NonCoopBanner />
         </div>
 
         <div class="unit-info-body">
           <div class="info-row">
             <User class="icon-xs text-muted" />
             <span>متصدی: <strong>{{ u.operator }}</strong> (کدملی: {{ fa(u.nationalId) }})</span>
-          </div>
-          <div class="info-row">
-            <Calendar class="icon-xs text-muted" />
-            <span>تاریخ تولد متصدی: {{ u.birthDate ? fa(u.birthDate) : '—' }}</span>
           </div>
           <div class="info-row">
             <Phone class="icon-xs text-muted" />
@@ -281,6 +433,26 @@ function confirmEscalateToAmaken(): void {
 
           <button
             type="button"
+            class="action-btn-secondary btn-nav"
+            @click.stop="handleNavigateUnit(u)"
+            data-testid="navigate-unit-btn"
+          >
+            <Navigation class="icon-xs" />
+            <span>مسیریابی</span>
+          </button>
+
+          <button
+            type="button"
+            class="action-btn-secondary"
+            @click.stop="openRiskDetail(u)"
+            data-testid="risk-detail-btn"
+          >
+            <ShieldAlert class="icon-xs" />
+            <span>جزئیات ریسک</span>
+          </button>
+
+          <button
+            type="button"
             class="action-btn-secondary"
             @click.stop="openEdit(u)"
             data-testid="edit-operator-btn"
@@ -291,22 +463,22 @@ function confirmEscalateToAmaken(): void {
 
           <button
             type="button"
-            class="action-btn-success"
-            @click.stop="handleResolveViolation(u)"
-            data-testid="resolve-violation-btn"
-          >
-            <CheckCircle class="icon-xs" />
-            <span>منع پیگیری</span>
-          </button>
-
-          <button
-            type="button"
             class="action-btn-warning"
             @click.stop="handleNonCooperation(u)"
             data-testid="non-cooperation-btn"
           >
             <AlertOctagon class="icon-xs" />
             <span>عدم همکاری</span>
+          </button>
+
+          <button
+            type="button"
+            class="action-btn-secondary"
+            @click.stop="handleVacateUnit(u)"
+            data-testid="vacate-unit-btn"
+          >
+            <LogOut class="icon-xs" />
+            <span>تخلیه واحد صنفی</span>
           </button>
 
           <button
@@ -325,13 +497,13 @@ function confirmEscalateToAmaken(): void {
     <!-- 2. Desktop Table View for Monitor Screen (For Chamber of Commerce & Union roles) -->
     <div v-if="isStaff" class="desktop-table-container">
       <div class="table-card shadow-card">
-        <div class="table-scroll-wrap">
+        <div class="table-scroll-wrap" tabindex="0" role="region" aria-label="جدول اخطار ۷۲ ساعته">
           <table class="warnings-data-table" dir="rtl">
             <thead>
               <tr>
                 <th class="th-unit">نام واحد صنفی و اتحادیه</th>
+                <th class="th-risk">سطح ریسک</th>
                 <th class="th-operator">متصدی و کدملی</th>
-                <th class="th-birth">تاریخ تولد</th>
                 <th class="th-phone">شماره همراه</th>
                 <th class="th-address">نشانی و منطقه</th>
                 <th class="th-violation">علت بازرسی</th>
@@ -354,6 +526,15 @@ function confirmEscalateToAmaken(): void {
                     </div>
                   </td>
 
+                  <!-- ریسک فازی -->
+                  <td class="td-risk">
+                    <RiskPill
+                      :level="u.riskLevel || 'low'"
+                      :score="u.riskScore"
+                      :label="u.riskLevelTitlePersian"
+                    />
+                  </td>
+
                   <!-- متصدی و کدملی (وسط‌چین - هر مورد در یک خط) -->
                   <td class="td-operator">
                     <div class="op-cell-wrap">
@@ -362,10 +543,6 @@ function confirmEscalateToAmaken(): void {
                     </div>
                   </td>
 
-                  <!-- تاریخ تولد متصدی (وسط‌چین) -->
-                  <td class="td-birth">
-                    <span class="birth-date-text">{{ u.birthDate ? fa(u.birthDate) : '—' }}</span>
-                  </td>
 
                   <!-- شماره همراه (وسط‌چین) -->
                   <td class="td-phone">
@@ -410,6 +587,32 @@ function confirmEscalateToAmaken(): void {
 
                       <button
                         type="button"
+                        class="tbl-btn tbl-btn-nav"
+                        @click="handleNavigateUnit(u)"
+                        data-testid="tbl-navigate-btn"
+                        aria-label="مسیریابی واحد"
+                      >
+                        <Navigation class="icon-xs" />
+                        <q-tooltip class="action-tooltip" anchor="top middle" self="bottom middle" :offset="[0, 6]">
+                          مسیریابی واحد صنفی (نشان، بلد، Google)
+                        </q-tooltip>
+                      </button>
+
+                      <button
+                        type="button"
+                        class="tbl-btn tbl-btn-edit"
+                        @click="openRiskDetail(u)"
+                        data-testid="tbl-risk-detail-btn"
+                        aria-label="جزئیات ریسک"
+                      >
+                        <ShieldAlert class="icon-xs" />
+                        <q-tooltip class="action-tooltip" anchor="top middle" self="bottom middle" :offset="[0, 6]">
+                          جزئیات ریسک
+                        </q-tooltip>
+                      </button>
+
+                      <button
+                        type="button"
                         class="tbl-btn tbl-btn-edit"
                         @click="openEdit(u)"
                         data-testid="tbl-edit-operator-btn"
@@ -423,19 +626,6 @@ function confirmEscalateToAmaken(): void {
 
                       <button
                         type="button"
-                        class="tbl-btn tbl-btn-resolve"
-                        @click="handleResolveViolation(u)"
-                        data-testid="tbl-resolve-btn"
-                        aria-label="منع پیگیری"
-                      >
-                        <CheckCircle class="icon-xs" />
-                        <q-tooltip class="action-tooltip" anchor="top middle" self="bottom middle" :offset="[0, 6]">
-                          منع پیگیری
-                        </q-tooltip>
-                      </button>
-
-                      <button
-                        type="button"
                         class="tbl-btn tbl-btn-warning"
                         @click="handleNonCooperation(u)"
                         data-testid="tbl-non-cooperation-btn"
@@ -444,6 +634,19 @@ function confirmEscalateToAmaken(): void {
                         <AlertOctagon class="icon-xs" />
                         <q-tooltip class="action-tooltip" anchor="top middle" self="bottom middle" :offset="[0, 6]">
                           ثبت عدم همکاری
+                        </q-tooltip>
+                      </button>
+
+                      <button
+                        type="button"
+                        class="tbl-btn tbl-btn-edit"
+                        @click="handleVacateUnit(u)"
+                        data-testid="tbl-vacate-unit-btn"
+                        aria-label="تخلیه واحد صنفی"
+                      >
+                        <LogOut class="icon-xs" />
+                        <q-tooltip class="action-tooltip" anchor="top middle" self="bottom middle" :offset="[0, 6]">
+                          تخلیه واحد صنفی
                         </q-tooltip>
                       </button>
 
@@ -463,15 +666,14 @@ function confirmEscalateToAmaken(): void {
                   </td>
                 </tr>
 
-                <!-- سطر فیلد توضیحات در زیر رکورد مربوطه -->
                 <tr
+                  v-if="u.risk.nonCooperation"
                   :class="['table-notes-row', { 'is-selected': u.id === selectedUnitId }]"
                   @click="handleSelectUnit(u)"
                 >
                   <td colspan="7" class="td-notes-sub">
-                    <div class="notes-sub-inner">
-                      <span class="notes-sub-label">توضیحات:</span>
-                      <span class="notes-sub-content">{{ u.notes || 'توضیحی برای این پرونده ثبت نشده است.' }}</span>
+                    <div class="unit-banners-stack">
+                      <NonCoopBanner />
                     </div>
                   </td>
                 </tr>
@@ -488,79 +690,51 @@ function confirmEscalateToAmaken(): void {
       </div>
     </div>
 
+    <!-- Server-side Pagination Bar -->
+    <div class="warnings-pagination-bar" data-testid="warnings-pagination-bar">
+      <div class="pagination-meta">
+        <span class="pagination-summary">
+          صفحه {{ fa(currentPage) }} از {{ fa(totalPages) }} — مجموع {{ fa(totalCount) }} رکورد
+        </span>
+      </div>
+
+      <div class="pagination-controls">
+        <label class="page-size-label">
+          <span>تعداد در صفحه:</span>
+          <select v-model.number="pageSize" class="page-size-select" data-testid="warnings-page-size-select">
+            <option :value="10">{{ fa(10) }}</option>
+            <option :value="20">{{ fa(20) }}</option>
+            <option :value="50">{{ fa(50) }}</option>
+            <option :value="100">{{ fa(100) }}</option>
+          </select>
+        </label>
+
+        <q-pagination
+          v-model="currentPage"
+          :max="totalPages"
+          :max-pages="6"
+          direction-links
+          boundary-links
+          color="primary"
+          active-design="unelevated"
+          active-color="primary"
+          active-text-color="white"
+          size="sm"
+          data-testid="warnings-pagination"
+        />
+      </div>
+    </div>
+
     <!-- Edit Operator Modal -->
     <EditOperatorModal
       v-model="showEditModal"
       :unit="activeUnitForEdit"
     />
 
-    <!-- ۱. پنل بازطراحی شده: صدور و ثبت منع پیگیری پرونده -->
-    <q-dialog
-      v-model="showResolveModal"
-      persistent
-      transition-show="scale"
-      transition-hide="scale"
-    >
-      <q-card class="custom-action-dialog-card" dir="rtl" data-testid="resolve-violation-dialog">
-        <q-card-section class="custom-dialog-header">
-          <div class="header-left-group">
-            <div class="dialog-icon-wrap is-success">
-              <CheckCircle class="dialog-header-icon" />
-            </div>
-            <h3 class="dialog-header-title">صدور و ثبت منع پیگیری پرونده</h3>
-          </div>
-          <button
-            type="button"
-            class="dialog-close-btn"
-            @click="showResolveModal = false"
-            aria-label="بستن"
-          >
-            <X class="icon-sm" />
-          </button>
-        </q-card-section>
-
-        <q-separator />
-
-        <q-card-section class="custom-dialog-body">
-          <p class="dialog-message-text">
-            تخلف واحد صنفی «<strong>{{ targetUnitForResolve?.name }}</strong>» برطرف گردیده است. آیا دستور صدور نامه منع پیگیری و رفع اخطار تایید می‌شود؟
-          </p>
-
-          <div class="dialog-field-group">
-            <label class="dialog-field-label" for="resolve-reason-input">علت منع پیگیری:</label>
-            <input
-              id="resolve-reason-input"
-              v-model="resolveReason"
-              type="text"
-              class="custom-modal-input"
-              placeholder="علت منع پیگیری را وارد نمایید..."
-              data-testid="input-resolve-reason"
-            />
-          </div>
-        </q-card-section>
-
-        <q-separator />
-
-        <q-card-actions class="custom-dialog-footer">
-          <button
-            type="button"
-            class="btn-dialog-cancel"
-            @click="showResolveModal = false"
-          >
-            انصراف
-          </button>
-          <button
-            type="button"
-            class="btn-dialog-action is-success"
-            @click="confirmResolve"
-            data-testid="btn-confirm-resolve"
-          >
-            <CheckCircle class="icon-xs" />
-            <span>تایید و ثبت منع پیگیری</span>
-          </button>
-        </q-card-actions>
-      </q-card>
-    </q-dialog>
+    <ShopRiskDetailDialog
+      v-model="showRiskDetailDialog"
+      :unit="riskDetailUnit"
+    />
 
     <!-- ۲. پنل بازطراحی شده: ثبت عدم همکاری متصدی -->
     <q-dialog
@@ -690,6 +864,15 @@ function confirmEscalateToAmaken(): void {
         </q-card-actions>
       </q-card>
     </q-dialog>
+
+    <!-- Navigation chooser modal -->
+    <NavigationChooserDialog
+      v-model="showNavigationModal"
+      :unit-name="activeUnitForNav?.name"
+      :address="activeUnitForNav?.address || activeUnitForNav?.region"
+      :latitude="activeNavCoords[0]"
+      :longitude="activeNavCoords[1]"
+    />
   </div>
 </template>
 
@@ -1440,6 +1623,17 @@ function confirmEscalateToAmaken(): void {
     }
   }
 
+  &.tbl-btn-nav {
+    background: rgba(2, 132, 199, 0.1);
+    color: #0284c7;
+    border-color: rgba(2, 132, 199, 0.25);
+
+    &:hover {
+      background: rgba(2, 132, 199, 0.2);
+      color: #0369a1;
+    }
+  }
+
   &.tbl-btn-edit {
     background: oklch(from var(--primary) l c h / 10%);
     color: var(--primary);
@@ -1498,4 +1692,59 @@ function confirmEscalateToAmaken(): void {
   font-size: 0.875rem;
 }
 
+.unit-banners-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.th-risk,
+.td-risk {
+  text-align: center;
+  white-space: nowrap;
+}
+
+.warnings-pagination-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  background-color: var(--card, #ffffff);
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 0.75rem;
+}
+.pagination-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.pagination-summary {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--muted-foreground, #64748b);
+}
+.pagination-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+.page-size-label {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.75rem;
+  color: var(--muted-foreground, #64748b);
+}
+.page-size-select {
+  height: 2rem;
+  padding: 0 0.5rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--border, #cbd5e1);
+  background-color: var(--card, #ffffff);
+  color: var(--foreground, #0f172a);
+  font-size: 0.8125rem;
+}
 </style>

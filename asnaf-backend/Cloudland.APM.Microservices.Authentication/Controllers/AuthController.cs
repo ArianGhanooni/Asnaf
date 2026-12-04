@@ -4,9 +4,12 @@ using io.fusionauth;
 using io.fusionauth.domain.api.user;
 using io.fusionauth.domain.search;
 using Cloudland.APM.DTO;
+using Cloudland.APM.DTO.Auth;
+using Cloudland.APM.Microservices.Authentication.CQRS.Commands.Login;
 using Cloudland.APM.Microservices.Authentication.Services;
 using Cloudland.APM.Models.Auth;
 using Cloudland.APM.Models.JWT;
+using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using LoginRequest = io.fusionauth.domain.api.LoginRequest;
@@ -22,101 +25,28 @@ public class AuthController(
     IJwtService jwtService,
     IFusionAuthAsyncClient fusionClient,
     IUserManagementService userManagementService,
-    IConfiguration configuration) : ControllerBase
+    IConfiguration configuration,
+    IMediator mediator) : ControllerBase
 {
     [HttpPost("Authenticate")]
     [AllowAnonymous]
-    [ProducesResponseType((int)HttpStatusCode.OK)]
+    [ProducesResponseType(typeof(LoginResponseDTO), (int)HttpStatusCode.OK)]
     [ProducesResponseType((int)HttpStatusCode.Unauthorized)]
-    public async Task<IActionResult> Authenticate(LoginModel model)
+    [ProducesResponseType((int)HttpStatusCode.Forbidden)]
+    [ProducesResponseType((int)HttpStatusCode.BadRequest)]
+    public async Task<IActionResult> Authenticate([FromBody] LoginRequestDTO model)
     {
-        if (HttpContext.Connection.RemoteIpAddress == null)
-            return BadRequest(new { model = ModelState, message = "نام کاربری و یا کلمه عبور اشتباه می باشد" });
+        var ip = HttpContext.GetServerVariable("X-Forwarded-For") ??
+                 HttpContext.Connection.RemoteIpAddress?.ToString();
 
-        if (string.IsNullOrWhiteSpace(model.applicationId) || !Guid.TryParse(model.applicationId, out var appId))
-            return BadRequest(new { message = "Application ID ارسالی معتبر نمی‌باشد." });
+        var result = await mediator.Send(new LoginCommand(model, ip));
 
-        var tenantIdSetting = configuration["FusionAuth:TenantId"];
-        if (Guid.TryParse(tenantIdSetting, out var expectedTenantId))
+        if (!result.Succeeded)
         {
-            var appResponse = await fusionClient.RetrieveApplicationAsync(appId);
-            if (!appResponse.WasSuccessful() || appResponse.successResponse?.application == null)
-            {
-                return BadRequest(new { message = "برنامه (Application) مورد نظر یافت نشد." });
-            }
-
-            var app = appResponse.successResponse.application;
-            if (app.tenantId != expectedTenantId)
-            {
-                return BadRequest(new { message = "برنامه (Application ID) مشخص شده متعلق به این سازمان (Tenant) نمی‌باشد." });
-            }
-
-            if (app.active != true)
-            {
-                return BadRequest(new { message = "برنامه (Application) مورد نظر غیرفعال است." });
-            }
+            return StatusCode((int)result.StatusCode, new { message = result.ErrorMessage, details = result.ExtraDetails });
         }
 
-        var clientResponse = await fusionClient.LoginAsync(new LoginRequest
-        {
-            loginId = model.userName,
-            password = model.password,
-            applicationId = appId,
-            noJWT = false,
-            ipAddress = HttpContext.GetServerVariable("X-Forwarded-For") ??
-                        HttpContext.Connection.RemoteIpAddress?.ToString()
-        });
-        switch (clientResponse)
-        {
-            case { statusCode: 203 }:
-            {
-                var changePasswordRequired = new
-                {
-                    clientResponse.successResponse.changePasswordId,
-                    loginId = model.userName,
-                    model.applicationId,
-                    statusCode = 203
-                };
-                return BadRequest(changePasswordRequired);
-            }
-            case { statusCode: 242 }:
-            {
-                return BadRequest(new
-                {
-                    clientResponse.successResponse.twoFactorId,
-                    model.applicationId,
-                    statusCode = 242
-                });
-            }
-        }
-
-        if (clientResponse == null || !clientResponse.WasSuccessful()) return Unauthorized();
-
-        model.roles =
-            clientResponse.successResponse.user.registrations
-                .First(q => q.applicationId == Guid.Parse(model.applicationId)).roles.ToArray();
-        
-        var accessToken = jwtService.GenerateSecurityToken(model, clientResponse.successResponse.user);
-        var refreshToken = jwtService.GenerateRefreshToken();
-
-        // Set the refresh token as an HttpOnly cookie
-        Response.Cookies.Append("refreshToken", refreshToken, new CookieOptions
-        {
-            HttpOnly = true, // Makes the cookie inaccessible to client-side scripts
-            Secure = true,   // Ensures the cookie is sent only over HTTPS
-            SameSite = SameSiteMode.Lax, // Helps mitigate CSRF attacks
-            Expires = DateTimeOffset.UtcNow.AddDays(7) // Set an appropriate expiration time
-        });
-
-        var userInfo = new
-        {
-            userName = model.userName.ToLower(),
-            token = accessToken, // Access token is returned in the response body
-            fullUserInfo = clientResponse.successResponse.user,
-            model.roles,
-            statusCode = 202
-        };
-        return Ok(userInfo);
+        return Ok(result.Data);
     }
 
     [HttpPost("AuthenticateWithTwoFactor")]
@@ -211,6 +141,75 @@ public class AuthController(
         });
 
         return Ok(new { AccessToken = newAccessToken }); // Only return the new access token
+    }
+
+    [HttpPost("RenewToken")]
+    [ProducesResponseType((int)HttpStatusCode.OK)]
+    [ProducesResponseType((int)HttpStatusCode.Unauthorized)]
+    public async Task<IActionResult> RenewToken()
+    {
+        var username = User.Identity?.Name ??
+                       User.FindFirst(System.Security.Claims.ClaimTypes.Name)?.Value ??
+                       User.FindFirst(System.IdentityModel.Tokens.Jwt.JwtRegisteredClaimNames.Name)?.Value;
+
+        var userIdStr = User.FindFirst(System.Security.Claims.ClaimTypes.Sid)?.Value ??
+                        User.FindFirst(System.IdentityModel.Tokens.Jwt.JwtRegisteredClaimNames.Jti)?.Value;
+
+        if (string.IsNullOrWhiteSpace(username))
+        {
+            return Unauthorized(new { message = "توکن احراز هویت نامعتبر است." });
+        }
+
+        io.fusionauth.domain.User? fuUser = null;
+        if (!string.IsNullOrWhiteSpace(userIdStr) && Guid.TryParse(userIdStr, out var userId))
+        {
+            var userResp = await fusionClient.RetrieveUserAsync(userId);
+            if (userResp.WasSuccessful() && userResp.successResponse?.user != null)
+            {
+                fuUser = userResp.successResponse.user;
+            }
+        }
+
+        if (fuUser == null)
+        {
+            var searchResp = await fusionClient.RetrieveUserByLoginIdAsync(username);
+            if (searchResp.WasSuccessful() && searchResp.successResponse?.user != null)
+            {
+                fuUser = searchResp.successResponse.user;
+            }
+        }
+
+        if (fuUser != null && fuUser.active == false)
+        {
+            return Unauthorized(new { message = "حساب کاربری غیرفعال است." });
+        }
+
+        var roles = User.FindAll(System.Security.Claims.ClaimTypes.Role)
+            .Select(c => c.Value)
+            .Distinct()
+            .ToArray();
+
+        var loginModel = new LoginModel
+        {
+            userName = username,
+            roles = roles
+        };
+
+        var newAccessToken = jwtService.GenerateSecurityToken(loginModel, fuUser);
+        var fullName = $"{fuUser?.firstName} {fuUser?.lastName}".Trim();
+        if (string.IsNullOrWhiteSpace(fullName))
+        {
+            fullName = fuUser?.fullName ?? username;
+        }
+
+        return Ok(new
+        {
+            token = newAccessToken,
+            userName = username,
+            fullName,
+            role = roles.FirstOrDefault() ?? "room",
+            roles
+        });
     }
 
     [HttpPost("ChangePasswordRequired")]
@@ -317,5 +316,44 @@ public class AuthController(
     public async Task<IActionResult> Me(Guid userId)
     {
         return Ok(await userManagementService.GetUsersByIds([userId]));
+    }
+
+    [HttpGet("Roles")]
+    [AllowAnonymous]
+    [ProducesResponseType(typeof(List<ApplicationRoleDTO>), (int)HttpStatusCode.OK)]
+    public async Task<IActionResult> GetRoles([FromQuery] Guid? applicationId)
+    {
+        var targetAppId = applicationId;
+        if (!targetAppId.HasValue || targetAppId == Guid.Empty)
+        {
+            var confAppId = configuration["FusionAuth:AsnafApplicationId"];
+            if (Guid.TryParse(confAppId, out var parsedAppId))
+            {
+                targetAppId = parsedAppId;
+            }
+        }
+
+        if (!targetAppId.HasValue || targetAppId == Guid.Empty)
+        {
+            return BadRequest(new { message = "شناسه اپلیکیشن (ApplicationId) مشخص نشده است." });
+        }
+
+        var appResponse = await fusionClient.RetrieveApplicationAsync(targetAppId.Value);
+        if (!appResponse.WasSuccessful() || appResponse.successResponse?.application == null)
+        {
+            return BadRequest(new { message = "اپلیکیشن مورد نظر در FusionAuth یافت نشد." });
+        }
+
+        var roles = appResponse.successResponse.application.roles?
+            .Select(r => new ApplicationRoleDTO
+            {
+                Id = r.id ?? Guid.Empty,
+                Name = r.name ?? string.Empty,
+                Description = r.description ?? r.name ?? string.Empty,
+                IsDefault = r.isDefault == true
+            })
+            .ToList() ?? [];
+
+        return Ok(roles);
     }
 }

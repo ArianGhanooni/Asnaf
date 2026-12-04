@@ -2,6 +2,7 @@ using Audit.Core;
 using Audit.EntityFramework;
 using Cloudland.APM.DatabaseConfiguration;
 using Cloudland.APM.Models;
+using Cloudland.Asnaf.Models;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -46,7 +47,18 @@ public sealed class APMDBContext : AuditDbContext
     public DbSet<Constant> Constants { get; set; }
     public DbSet<ConstantRecursive> ConstantRecursives { get; set; }
     public DbSet<UserConstantPermission> UserConstantPermissions { get; set; }
-    public DbSet<Calendar> Calendars { get; set; }
+
+    public DbSet<BaseProfile> BaseProfiles { get; set; }
+    public DbSet<Union> Unions { get; set; }
+    public DbSet<UserInspector> UserInspectors { get; set; }
+    public DbSet<UserUnion> UserUnions { get; set; }
+    public DbSet<UserRoom> UserRooms { get; set; }
+    public DbSet<UserAdmin> UserAdmins { get; set; }
+    public DbSet<Shop> Shops { get; set; }
+    public DbSet<Mission> Missions { get; set; }
+    public DbSet<MissionAllowedNeighborhood> MissionAllowedNeighborhoods { get; set; }
+    public DbSet<Trace> Traces { get; set; }
+    public DbSet<Transaction> Transactions { get; set; }
 
 
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
@@ -54,13 +66,27 @@ public sealed class APMDBContext : AuditDbContext
         base.OnConfiguring(optionsBuilder);
         if (!optionsBuilder.IsConfigured)
         {
-            var configuration = new ConfigurationBuilder()
-                .SetBasePath(Directory.GetCurrentDirectory())
-                .AddJsonFile("appsettings.json")
-                .Build();
-            var connectionString = configuration.GetConnectionString("DefaultConnection") 
-                ?? configuration.GetConnectionString("APMConnectionString");
-            optionsBuilder.UseSqlServer(connectionString);
+            Cloudland.APM.Models.Configuration.EnvLoader.Load();
+            var connectionString = Environment.GetEnvironmentVariable("ConnectionStrings:DefaultConnection")
+                ?? Environment.GetEnvironmentVariable("ConnectionStrings__DefaultConnection");
+
+            if (string.IsNullOrEmpty(connectionString))
+            {
+                var configuration = new ConfigurationBuilder()
+                    .SetBasePath(Directory.GetCurrentDirectory())
+                    .AddJsonFile("appsettings.json", optional: true)
+                    .Build();
+                connectionString = configuration.GetConnectionString("DefaultConnection") 
+                    ?? configuration.GetConnectionString("APMConnectionString");
+            }
+
+            if (string.IsNullOrEmpty(connectionString))
+            {
+                throw new InvalidOperationException("Connection string 'DefaultConnection' is required in .env.");
+            }
+
+            optionsBuilder.UseSqlServer(connectionString, sql =>
+                sql.UseQuerySplittingBehavior(QuerySplittingBehavior.SplitQuery));
         }
 
         optionsBuilder.EnableSensitiveDataLogging();
@@ -72,7 +98,18 @@ public sealed class APMDBContext : AuditDbContext
         base.OnModelCreating(modelBuilder);
         modelBuilder.ApplyConfiguration(new ConstantRecursiveConfiguration());
         modelBuilder.ApplyConfiguration(new ConstantConfiguration());
-        modelBuilder.ApplyConfiguration(new CalendarConfiguration());
+
+        modelBuilder.ApplyConfiguration(new BaseProfileConfiguration());
+        modelBuilder.ApplyConfiguration(new UnionConfiguration());
+        modelBuilder.ApplyConfiguration(new UserInspectorConfiguration());
+        modelBuilder.ApplyConfiguration(new UserUnionConfiguration());
+        modelBuilder.ApplyConfiguration(new UserRoomConfiguration());
+        modelBuilder.ApplyConfiguration(new UserAdminConfiguration());
+        modelBuilder.ApplyConfiguration(new ShopConfiguration());
+        modelBuilder.ApplyConfiguration(new MissionConfiguration());
+        modelBuilder.ApplyConfiguration(new MissionAllowedNeighborhoodConfiguration());
+        modelBuilder.ApplyConfiguration(new TraceConfiguration());
+        modelBuilder.ApplyConfiguration(new TransactionConfiguration());
 
         // مدیریت ایمن فراخوانی GetMethod برای GetConstantsRecursive
         var getConstantsRecursiveMethod = typeof(APMDBContext)

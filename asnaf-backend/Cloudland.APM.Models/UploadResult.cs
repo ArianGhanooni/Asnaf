@@ -18,15 +18,3 @@ public class UploadResult
     public static UploadResult Success(string imageUrl) => new(true, imageUrl);
     public static UploadResult Failure(string errorMessage, UploadErrorType errorType) => new(false, errorMessage: errorMessage, errorType: errorType);
 }
-
-public enum UploadErrorType
-{
-    None,
-    UserNotFound,
-    InvalidFile,
-    FileTooLarge,
-    InvalidFileType,
-    FileSystemError,
-    FusionAuthError,
-    SystemError
-}

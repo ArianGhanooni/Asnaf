@@ -1,16 +1,15 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
 using Cloudland.APM.DataBaseContext;
 using Elastic.Clients.Elasticsearch;
 using Elastic.Clients.Elasticsearch.Core.Bulk;
 using Hangfire;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace Cloudland.APM.BackgroundTask.Services;
-
-public interface IReindexJobService
-{
-    Task ExecuteReindexAllJobAsync();
-    Task ExecuteReindexByViewJobAsync(string viewName);
-}
 
 public class ReindexJobService : IReindexJobService
 {
@@ -22,7 +21,6 @@ public class ReindexJobService : IReindexJobService
     private readonly Dictionary<string, (Type ViewType, string IndexName)> _viewMappings = new()
     {
      //   { "Personnel", (typeof(PersonnelView), ElasticsearchIndexNames.Personnel) },
-
     };
 
     public ReindexJobService(ElasticsearchClient elasticClient, APMDBContext dbContext, ILogger<ReindexJobService> logger)
@@ -190,37 +188,5 @@ public class ReindexJobService : IReindexJobService
     {
         var idProperty = record.GetType().GetProperty("Id");
         return idProperty?.GetValue(record) as Guid? ?? Guid.NewGuid();
-    }
-}
-
-public class ReindexResult
-{
-    public bool IsSuccess { get; set; }
-    public string Message { get; set; } = string.Empty;
-    public int ProcessedCount { get; set; }
-    public int ErrorCount { get; set; }
-    public List<string>? Details { get; set; }
-
-    public static ReindexResult Success(int processedCount, int errorCount, List<string>? details = null)
-    {
-        return new ReindexResult
-        {
-            IsSuccess = true,
-            Message = "Reindex completed successfully",
-            ProcessedCount = processedCount,
-            ErrorCount = errorCount,
-            Details = details
-        };
-    }
-
-    public static ReindexResult Failure(string message)
-    {
-        return new ReindexResult
-        {
-            IsSuccess = false,
-            Message = message,
-            ProcessedCount = 0,
-            ErrorCount = 0
-        };
     }
 }

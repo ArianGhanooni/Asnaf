@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { computed, ref, watch } from 'vue';
 import { useUnitsStore } from 'src/stores/units';
 import { useSessionStore } from 'src/stores/session';
 import type { Mission } from 'src/types/asnaf';
+import { missionsApi, type TraceDTO } from 'src/api/missionsApi';
 import { fa } from 'src/utils/fa';
 import { useQuasar } from 'quasar';
 import {
@@ -10,10 +12,9 @@ import {
   UserCheck,
   Building2,
   CheckCircle2,
-  AlertTriangle,
-  FileText,
   X,
-  Target,
+  History,
+  User,
 } from 'lucide-vue-next';
 
 interface Props {
@@ -31,6 +32,80 @@ const emit = defineEmits<{
 const $q = useQuasar();
 const unitsStore = useUnitsStore();
 const sessionStore = useSessionStore();
+
+type TimelineTone = 'blue' | 'amber' | 'orange' | 'red' | 'green' | 'slate';
+
+const TRACE_STAGE_MAP: Record<string, { label: string; tone: TimelineTone }> = {
+  regional_assigned: { label: 'تخصیص سرکشی منطقه‌ای', tone: 'blue' },
+  new_inspection: { label: 'ثبت سرکشی میدانی', tone: 'blue' },
+  field_inspection: { label: 'ثبت سرکشی میدانی', tone: 'blue' },
+  warning_72h: { label: 'اخطار ۷۲ ساعته', tone: 'amber' },
+  warning_1: { label: 'اخطار ۷۲ ساعته', tone: 'amber' },
+  amaken_secondary: { label: 'ارجاع / اخطار ثانویه اماکن', tone: 'orange' },
+  warning_2: { label: 'ارجاع / اخطار ثانویه اماکن', tone: 'orange' },
+  seal_requested: { label: 'صدور دستور پلمپ', tone: 'red' },
+  seal_ordered: { label: 'صدور دستور پلمپ', tone: 'red' },
+  sealed: { label: 'اجرای پلمپ واحد صنفی', tone: 'red' },
+  dismissed: { label: 'منع پیگیری / مختومه', tone: 'green' },
+  unsealed: { label: 'فک پلمپ', tone: 'green' },
+  completed: { label: 'تکمیل و خاتمه مأموریت', tone: 'green' },
+  licensed: { label: 'تکمیل و خاتمه مأموریت', tone: 'green' },
+};
+
+function getTraceStageMeta(status: string): { label: string; tone: TimelineTone } {
+  const key = (status || '').trim().toLowerCase();
+  return TRACE_STAGE_MAP[key] ?? { label: status || 'ثبت وضعیت', tone: 'slate' };
+}
+
+function formatTraceDateTime(iso: string): string {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return fa(iso);
+  try {
+    return new Intl.DateTimeFormat('fa-IR', {
+      timeZone: 'Asia/Tehran',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(date);
+  } catch {
+    return fa(iso);
+  }
+}
+
+const loadedTraces = ref<TraceDTO[] | null>(null);
+const loadingTraces = ref(false);
+
+watch(
+  () => [props.modelValue, props.mission?.backendId, props.mission?.id] as const,
+  async ([isOpen, backendId, missionId]) => {
+    loadedTraces.value = null;
+    const targetId = backendId || (missionId ? String(missionId) : '');
+    if (!isOpen || !targetId) return;
+    if ((props.mission?.traces?.length ?? 0) > 0) return;
+
+    loadingTraces.value = true;
+    try {
+      const detail = await missionsApi.getById(targetId);
+      loadedTraces.value = detail.traces ?? [];
+    } catch {
+      loadedTraces.value = [];
+    } finally {
+      loadingTraces.value = false;
+    }
+  },
+  { immediate: true },
+);
+
+const sortedTraces = computed<TraceDTO[]>(() => {
+  const list = loadedTraces.value ?? props.mission?.traces ?? [];
+  return [...list].sort(
+    (a, b) => new Date(a.createAt).getTime() - new Date(b.createAt).getTime(),
+  );
+});
 
 function toggleStatus(): void {
   if (!props.mission) return;
@@ -125,6 +200,55 @@ function toggleStatus(): void {
           <p class="notes-text">{{ mission.notes }}</p>
         </div>
 
+        <div class="timeline-section" data-testid="mission-timeline">
+          <div class="timeline-header">
+            <div class="timeline-title-wrap">
+              <History class="icon-xs text-primary" />
+              <span class="timeline-title">چرخه کاری و خط زمانی مأموریت</span>
+            </div>
+            <span class="timeline-count-badge">{{ fa(sortedTraces.length) }} مرحله</span>
+          </div>
+
+          <div v-if="sortedTraces.length === 0" class="timeline-empty">
+            هنوز گام یا پیگیری‌ای برای این مأموریت ثبت نشده است.
+          </div>
+
+          <ol v-else class="timeline-list">
+            <li
+              v-for="(trace, idx) in sortedTraces"
+              :key="trace.id"
+              :class="[
+                'timeline-item',
+                `tone-${getTraceStageMeta(trace.missionStatus).tone}`,
+                { 'is-current': idx === sortedTraces.length - 1 },
+              ]"
+            >
+              <div class="timeline-rail">
+                <span class="timeline-dot">{{ fa(idx + 1) }}</span>
+                <span v-if="idx < sortedTraces.length - 1" class="timeline-line" />
+              </div>
+
+              <div class="timeline-card">
+                <div class="timeline-card-top">
+                  <span :class="['stage-pill', `tone-${getTraceStageMeta(trace.missionStatus).tone}`]">
+                    {{ getTraceStageMeta(trace.missionStatus).label }}
+                  </span>
+                  <span class="trace-datetime" dir="ltr">
+                    {{ formatTraceDateTime(trace.createAt) }}
+                  </span>
+                </div>
+
+                <p v-if="trace.desc" class="trace-desc">{{ trace.desc }}</p>
+
+                <div v-if="trace.userCreatedName" class="trace-actor">
+                  <User class="icon-xxs" />
+                  <span>ثبت توسط: {{ trace.userCreatedName }}</span>
+                </div>
+              </div>
+            </li>
+          </ol>
+        </div>
+
         <div class="dialog-footer">
           <button
             type="button"
@@ -152,7 +276,8 @@ function toggleStatus(): void {
 <style scoped lang="scss">
 .mission-detail-card {
   width: 100%;
-  max-width: 32rem;
+  max-width: 40rem;
+  max-height: 90vh;
   background-color: var(--card);
   color: var(--foreground);
   border-radius: var(--radius-xl);
@@ -200,6 +325,7 @@ function toggleStatus(): void {
   display: flex;
   flex-direction: column;
   gap: 1.25rem;
+  overflow-y: auto;
 }
 
 .detail-grid {
@@ -341,6 +467,170 @@ function toggleStatus(): void {
 }
 
 .text-muted {
+  color: var(--muted-foreground);
+}
+
+.timeline-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  background-color: var(--background);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 0.875rem 1rem;
+}
+
+.timeline-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.timeline-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.timeline-title {
+  font-size: 0.8125rem;
+  font-weight: 700;
+  color: var(--foreground);
+}
+
+.timeline-count-badge {
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--primary);
+  background-color: oklch(from var(--primary) l c h / 12%);
+  padding: 0.125rem 0.5rem;
+  border-radius: 9999px;
+}
+
+.timeline-empty {
+  font-size: 0.78rem;
+  color: var(--muted-foreground);
+  text-align: center;
+  padding: 0.75rem 0;
+}
+
+.timeline-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.timeline-item {
+  display: flex;
+  align-items: stretch;
+  gap: 0.75rem;
+}
+
+.timeline-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex-shrink: 0;
+  width: 1.5rem;
+}
+
+.timeline-dot {
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: #ffffff;
+  background-color: #64748b;
+  flex-shrink: 0;
+}
+
+.timeline-item.tone-blue .timeline-dot { background-color: #2563eb; }
+.timeline-item.tone-amber .timeline-dot { background-color: #d97706; }
+.timeline-item.tone-orange .timeline-dot { background-color: #ea580c; }
+.timeline-item.tone-red .timeline-dot { background-color: #dc2626; }
+.timeline-item.tone-green .timeline-dot { background-color: #16a34a; }
+.timeline-item.tone-slate .timeline-dot { background-color: #64748b; }
+
+.timeline-item.is-current .timeline-dot {
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.18);
+}
+
+.timeline-line {
+  width: 2px;
+  flex: 1;
+  min-height: 0.75rem;
+  background-color: var(--border);
+  margin: 0.2rem 0;
+}
+
+.timeline-card {
+  flex: 1;
+  min-width: 0;
+  background-color: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 0.6rem 0.75rem;
+  margin-bottom: 0.625rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.timeline-item:last-child .timeline-card {
+  margin-bottom: 0;
+}
+
+.timeline-item.is-current .timeline-card {
+  border-color: var(--primary);
+}
+
+.timeline-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.stage-pill {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 0.125rem 0.5rem;
+  border-radius: 9999px;
+
+  &.tone-blue { background-color: rgba(37, 99, 235, 0.12); color: #1d4ed8; }
+  &.tone-amber { background-color: rgba(217, 119, 6, 0.14); color: #b45309; }
+  &.tone-orange { background-color: rgba(234, 88, 12, 0.14); color: #c2410c; }
+  &.tone-red { background-color: rgba(220, 38, 38, 0.12); color: #b91c1c; }
+  &.tone-green { background-color: rgba(22, 163, 74, 0.12); color: #15803d; }
+  &.tone-slate { background-color: rgba(100, 116, 139, 0.12); color: #475569; }
+}
+
+.trace-datetime {
+  font-size: 0.72rem;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.trace-desc {
+  margin: 0;
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: var(--foreground);
+}
+
+.trace-actor {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.72rem;
   color: var(--muted-foreground);
 }
 </style>

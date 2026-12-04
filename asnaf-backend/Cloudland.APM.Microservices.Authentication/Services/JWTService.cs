@@ -15,8 +15,22 @@ public class JWTService(IOptions<JwtSettings> jwtSettings, IConfiguration config
     private readonly IConfiguration _config = config;
     private readonly JwtSettings _jwtSettings = jwtSettings.Value;
 
+    private void ValidateSettings()
+    {
+        if (string.IsNullOrWhiteSpace(_jwtSettings.SecretKey))
+            throw new InvalidOperationException("JwtSettings:SecretKey is required and must be configured in environment variables.");
+        if (string.IsNullOrWhiteSpace(_jwtSettings.Issuer))
+            throw new InvalidOperationException("JwtSettings:Issuer is required and must be configured in environment variables.");
+        if (string.IsNullOrWhiteSpace(_jwtSettings.Audience))
+            throw new InvalidOperationException("JwtSettings:Audience is required and must be configured in environment variables.");
+        if (_jwtSettings.AccessTokenExpirationMinutes <= 0)
+            throw new InvalidOperationException("JwtSettings:AccessTokenExpirationMinutes must be a positive integer configured in environment variables.");
+    }
+
     public string GenerateSecurityToken(LoginModel user, User? fullUserinfo)
     {
+        ValidateSettings();
+
         var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_jwtSettings.SecretKey!));
         var creds = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
         var claims = new List<Claim>
@@ -38,7 +52,7 @@ public class JWTService(IOptions<JwtSettings> jwtSettings, IConfiguration config
             _jwtSettings.Issuer,
             _jwtSettings.Audience,
             claims,
-            expires: DateTime.Now.AddMinutes(_jwtSettings.AccessTokenExpirationMinutes),
+            expires: DateTime.UtcNow.AddMinutes(_jwtSettings.AccessTokenExpirationMinutes),
             signingCredentials: creds);
 
         return new JwtSecurityTokenHandler().WriteToken(token);
